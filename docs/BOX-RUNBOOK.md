@@ -19,6 +19,8 @@ unzip -o ../images/aosp_cf_arm64_only_phone-img-16644040.zip
 
 ## 2. 起 HO 容器
 
+> 已固化为脚本：`scripts/cvd-ho.sh up`（等价于下面的 `docker run`，并把 `--ulimit nofile` 写死，防止手敲漏掉）。
+
 **`--ulimit nofile` 是生死线**：默认软限额 1024 会让 Android 的 crosvm 在 virtio_blk 建 async tube 时 EMFILE panic（exit 后不按 code 32 重启，实例假死、kernel.log 停在 U-Boot）。
 
 ```bash
@@ -33,6 +35,9 @@ docker run -d --name cvd-ho --privileged --ulimit nofile=524288:524288 \
 注：实例数据放 /vol2（NVMe，383/694 MB/s）；Docker 数据根在 /vol1（SATA，196/251 MB/s），别把实例放默认 overlay 里。
 
 ## 3. 拉实例（容器内，软件渲染基线）
+
+> 已固化为脚本：`scripts/cvd-instance.sh template` → `create a17-1 --memory 2048 --cpus 4` → `start a17-1`。
+> 每实例独立 `work/`（独立 cuttlefish_runtime，即独立 /data），镜像用硬链接克隆不重复占盘。
 
 ```bash
 docker exec cvd-ho sh -c 'cd /cvd/work && HOME=/cvd/work ./bin/launch_cvd -daemon \
