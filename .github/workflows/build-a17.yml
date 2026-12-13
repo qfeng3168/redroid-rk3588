@@ -1,40 +1,109 @@
 name: build-a17
+
+# A17 交付形态 = 官方预构建镜像 + 校验，不编译 AOSP。
+#
+# 为什么不再全量编译（2026-11-03 实测结论）：
+#   - 盒上 15G 物理内存跑 A17 soong bootstrap 必被 OOM Killer 杀掉，5 次尝试全 exit 137，
+#     连 out/soong/build.redroid_rk3588_arm64.ninja 都没生成过；
+#   - DESIGN.md §0 已把「fork AOSP 全量源码 / 在 CI 构建整机镜像」列为非目标；
+#   - 官方已有 A17 预构建（build 16644040，aosp-android-latest-release），是 A15/A16 下线后
+#     唯一存活基线，没有理由自建。
+#
+# 本工作流只做四件事：下载官方产物 → 完整性校验 → 打包成可分发镜像 → 推 GHCR / 出 artifact。
+# 盒子侧只 docker pull + 校验 sha256 + docker run，全程不编译。
+
 on:
   workflow_dispatch:
     inputs:
-      stage:
-        description: "sync | build | sync+build"
-        default: "sync"
-        type: choice
-        options: [sync, build, sync+build]
+      build_id:
+        description: "ci.android.com build id（留空 = versions.env 钉死值）"
+        required: false
+        type: string
+      push_ghcr:
+        description: "推送到 GHCR"
+        required: false
+        type: boolean
+        default: true
+  push:
+    paths:
+      - ".github/workflows/build-a17.yml"
+      - "versions.env"
+
+permissions:
+  contents: read
+  packages: write
+
 jobs:
-  a17:
-    runs-on: [self-hosted, g98]
-    timeout-minutes: 720
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
-      - name: sync AOSP 17 tree
-        if: ${{ inputs.stage == 'sync' || inputs.stage == 'sync+build' }}
+      - uses: actions/checkout@v4
+
+      - name: Load pinned versions
         run: |
-          docker run --rm --name a17-sync --cpus=6 --memory=10g \
-            -v /vol2/aosp17:/aosp a17-env:latest bash -c '
-              set -e
-              cd /aosp/src
-              if [ ! -d .repo ]; then
-                repo init -u https://mirrors.tuna.tsinghua.edu.cn/git/AOSP/platform/manifest \
-                  -b android-17.0.0_r1 --depth=1 --no-clone-bundle
-              fi
-              repo sync -c -j6 --no-clone-bundle --no-tags --prune
-              du -sh /aosp/src
-            '
-      - name: build redroid_rk3588_arm64
-        if: ${{ inputs.stage == 'build' || inputs.stage == 'sync+build' }}
+          set -a; . ./versions.env; set +a
+          bid="${{ inputs.build_id }}"
+          [ -n "$bid" ] || bid="$CF_IMAGE_BUILD_ID"
+          echo "CF_IMAGE_BUILD_ID=$bid" >> "$GITHUB_ENV"
+          echo "CF_IMAGE_TARGET=$CF_IMAGE_TARGET" >> "$GITHUB_ENV"
+          echo "build id: $bid / target: $CF_IMAGE_TARGET"
+
+      - name: Download official A17 artifacts
         run: |
-          docker run --rm --name a17-build --cpus=8 --memory=14g \
-            -v /vol2/aosp17:/aosp a17-env:latest bash -c '
-              set -e
-              cd /aosp/src
-              source build/envsetup.sh
-              lunch redroid_rk3588_arm64-userdebug
-              m -j8 systemimage vendorimage
-              ls -la out/target/product/redroid_arm64_only/*.img
-            '
+          set -euo pipefail
+          base="https://ci.android.com/builds/submitted/${CF_IMAGE_BUILD_ID}/${CF_IMAGE_TARGET}/latest/raw"
+          img="aosp_cf_arm64_only_phone-img-${CF_IMAGE_BUILD_ID}.zip"
+          mkdir -p images
+          # ci.android.com 有分钟级 429 配额，--retry 是必需项而不是保险
+          curl -fL --retry 8 --retry-delay 20 --retry-all-errors \
+            -o images/cvd-host_package.tar.gz "$base/cvd-host_package.tar.gz"
+          curl -fL --retry 8 --retry-delay 20 --retry-all-errors \
+            -o "images/$img" "$base/$img"
+          ls -la images/
+
+      - name: Verify archive integrity
+        run: |
+          set -euo pipefail
+          # 大小闸门：低于经验下限说明下到了错误页（HTML），不是产物
+          hp=$(stat -c%s images/cvd-host_package.tar.gz)
+          iz=$(stat -c%s images/aosp_cf_arm64_only_phone-img-*.zip)
+          echo "host_package=$hp  image_zip=$iz"
+          [ "$hp" -ge 700000000 ] || { echo "host_package 体积异常"; exit 1; }
+          [ "$iz" -ge 950000000 ] || { echo "image zip 体积异常"; exit 1; }
+          tar -tzf images/cvd-host_package.tar.gz > /dev/null
+          unzip -tq images/aosp_cf_arm64_only_phone-img-*.zip > /dev/null
+          echo "integrity OK"
+
+      - name: Write checksums
+        run: |
+          cd images
+          sha256sum cvd-host_package.tar.gz aosp_cf_arm64_only_phone-img-*.zip > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Build distributable image
+        run: |
+          set -euo pipefail
+          # scratch 镜像只承载文件，不需要 arm64 执行环境，buildx 交叉打包即可
+          printf 'FROM scratch\nCOPY . /images/\n' > images/Dockerfile
+          docker buildx build --platform linux/arm64 \
+            -t "cuttlefish-guest-images:${CF_IMAGE_BUILD_ID}" --load images/
+
+      - name: Push to GHCR
+        if: ${{ inputs.push_ghcr != false }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          img="ghcr.io/${{ github.repository_owner }}/cuttlefish-guest-images"
+          docker tag "cuttlefish-guest-images:${CF_IMAGE_BUILD_ID}" "$img:${CF_IMAGE_BUILD_ID}"
+          docker push "$img:${CF_IMAGE_BUILD_ID}"
+          docker image inspect "$img:${CF_IMAGE_BUILD_ID}" --format '{{index .RepoDigests 0}}'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: a17-guest-images-${{ env.CF_IMAGE_BUILD_ID }}
+          path: images/
+          retention-days: 30
+          if-no-files-found: error
