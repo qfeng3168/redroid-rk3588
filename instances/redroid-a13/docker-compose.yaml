@@ -1,7 +1,16 @@
-# redroid A13 实例模板 —— G98 生产配置快照（2026-12-14 从 /vol1/redroid 取出）
+# redroid A13 实例模板 —— G98 生产配置（2026-12-14 起改为镜像内置 HAL）
 #
-# 这份文件原先只存在于盒子上，是整条硬件直通链路的唯一记录。放回仓库的原因：
-# 换盒、重建、或按 VMOS Edge 那样多开实例时，靠它才复现得出来。
+# 【形态变更】2026-12-14：L4 虚拟外设与 RK3588 直通件不再用 bind mount 挂进 /vendor，
+#   改为构建时写进镜像（见同目录 Dockerfile / Dockerfile.box）。
+#   bind mount 的问题：镜像本身不知道这些文件存在，分发出去不带 HAL，
+#   recreate 靠 compose 撑着，回滚/OTA 都不成立。
+#   现在 compose 只负责"跑"，不负责"补文件"。
+#
+# 构建顺序（盒上）：
+#   scripts/pack-hwc.sh                                   # 收集 RK3588 直通件
+#   cd instances/redroid-a13
+#   docker buildx build --platform linux/arm64 -t redroid-a13:l4 -f Dockerfile .
+#   docker build -f Dockerfile.box -t redroid-a13:g98 .    # 追加 HWC/音频/build.prop
 #
 # 克隆成第二个实例时必须改四处：
 #   1. container_name            → 换名（如 redroid-b）
@@ -9,8 +18,8 @@
 #   3. /data 挂载                → 换独立环回镜像（见下方 /data 现状说明，别共用同一个）
 #   4. L4 虚拟外设的 sysprop     → 每实例独立 persona（persist.l4.*），否则指纹会撞
 #
-# 镜像：kingfalse/redroid-rk3588:lineage-20（LineageOS 20 + Magisk 30700）
-# 目标机：fnNAS 6.18.18.c1090-trim aarch64，Docker Compose v5.5.1
+# 基础镜像：kingfalse/redroid-rk3588:lineage-20（LineageOS 20 + Magisk 30700）
+# 目标机：fnNAS 6.18.18.c1202-trim aarch64，Docker Compose v5.5.1
 #
 # 显示硬件直通总览（2026-09-13 打通）：
 #   渲染直通：Android 走宿主 Mali-G610（/dev/mali0，Rockchip 私有 libmali），
@@ -27,7 +36,7 @@
 #   红机镜像内置 Rockchip libmali，直接走 /dev/mali0，故必须透传 mali0 + dma_heap；
 #   缺 dma_heap 会导致 dma-buf 分配失败、surfaceflinger 起不来。
 #
-# 内核前提（已核对 6.18.18.c1090-trim）：
+# 内核前提（已核对 6.18.18.c1202-trim）：
 #   CONFIG_ANDROID_BINDERFS=y / CONFIG_ANDROID_BINDER_IPC=y / CONFIG_PSI=y
 #   CONFIG_DMABUF_HEAPS=y / CONFIG_UDMABUF=y / mali_csffw.bin 存在
 #   注意：CONFIG_ARM64_VA_BITS=48（上游推荐 39），仅 WARN，部分 App 可能异常。
@@ -48,75 +57,25 @@
 
 services:
   redroid:
-    image: kingfalse/redroid-rk3588:lineage-20
+    image: redroid-a13:g98               # 由 Dockerfile + Dockerfile.box 构建，HAL 已在镜像内
     container_name: redroid
     privileged: true
     restart: unless-stopped
     ports:
       - "5555:5555"                      # ADB over TCP，scrcpy 从这里连
     volumes:
-      - /vol1/redroid/data:/data         # Android /data 持久化
-      # ---- 显示硬件直通：HWC HAL 用 bind mount 顶替，保证 recreate/升级不丢 ----
-      # 挂载源是 AOSP external/drm_hwcomposer（lineage-20.0 分支）用 aospext/aosless
-      # 交叉编译出的 aarch64-android33 产物，5.5MB。镜像自带的
-      # /vendor/lib64/hw/hwcomposer.redroid.so 只做虚拟显示，画面到不了 HDMI。
-      - /vol1/redroid/hwc/hwcomposer.drm.so:/vendor/lib64/hw/hwcomposer.drm.so:ro
-      # build.prop：镜像原版 + 末尾两行（原版备份见 hwc/build.prop.orig）
-      #   ro.hardware.hwcomposer=drm                    ← 选中 drm 这个 HWC 实现
-      #   vendor.gralloc.no_afbc_for_fb_target_layer=1   ← 扫描输出走线性格式
-      #     RK3588 VOP 默认给 fb target 用 AFBC 压缩帧（modifier=0x800000000000001），
-      #     1080p60 线性格式带宽绰绰有余；代价换来的是「可抓帧、可排障」。
-      #     若要省带宽，删掉这一行即可回到 AFBC（画面同样正常，只是 kmsgrab 抓不到）。
-      - /vol1/redroid/hwc/build.prop:/vendor/build.prop:ro
-      - /vol1/redroid/hwc/redroid.common.rc:/vendor/etc/init/redroid.common.rc:ro
-      # ---- 音频：HDMI 输出 HAL（2026-09-13 补，2026-09-13 二次修正为 32 位）----
-      # 镜像自带的 audio.primary.default.so 只有 8~11KB，是 AOSP 空实现：
-      # 它把音频丢进黑洞，从不打开 /dev/snd —— 现象就是「画面正常但一点声音没有」。
-      # 这里用自建的 audio.primary.redroid.so 顶替：按 ro.hardware=redroid 命名，
-      # hw_get_module_by_class() 会优先命中它（排在 audio.primary.default.so 之前），
-      # 直接 pcm_open/pcm_write 到 /dev/snd/pcmC0D0p（宿主 card0 = hdmi0 / hdmi-codec）。
-      #
-      # 【必须放 /vendor/lib 而不是 /vendor/lib64 —— 第一版踩过的坑】
-      #   /vendor/bin/hw/android.hardware.audio.service 是 ELF32/ARM（readelf -h 可验），
-      #   Android 的 linker 在 32 位进程里只搜 /vendor/lib/hw，在 64 位进程里只搜
-      #   /vendor/lib64/hw。之前把 arm64 的 HAL 放进 /vendor/lib64/hw，服务根本不看，
-      #   logcat 里连一行我们的日志都没有，pid 的 maps 里只有 audio.primary.default.so。
-      #   => 32 位服务必须配 armv7a(armeabi-v7a) 的 HAL，且落在 /vendor/lib/hw。
-      - /vol1/redroid/hwc32/audio.primary.redroid.so:/vendor/lib/hw/audio.primary.redroid.so:ro
-      # 该 HAL 依赖 libtinyalsa.so（DT_NEEDED）。镜像 /system/lib 里那份也是 32 位，
-      # 但 vendor 命名空间不保证可见，故在 /vendor/lib 放一份同位数副本。
-      - /vol1/redroid/hwc32/libtinyalsa.so:/vendor/lib/libtinyalsa.so:ro
-      # 音频策略：primary output 采样率 44100 → 48000（HDMI 最通用的 LPCM 采样率）。
-      # 原版备份同目录 primary_audio_policy_configuration.xml.orig。
-      - /vol1/redroid/hwc/primary_audio_policy_configuration.xml:/vendor/etc/primary_audio_policy_configuration.xml:ro
-      # ---- L4-M1 虚拟传感器 HAL：GitHub CI 编译，GHCR 下发 ----
-      - /vol1/redroid/l4/sensors/android.hardware.sensors-service.redroid:/vendor/bin/hw/android.hardware.sensors-service.redroid:ro
-      - /vol1/redroid/l4/sensors/android.hardware.sensors-service.redroid.rc:/vendor/etc/init/android.hardware.sensors-service.redroid.rc:ro
-      - /vol1/redroid/l4/sensors/android.hardware.sensors-service.redroid.xml:/vendor/etc/vintf/manifest/android.hardware.sensors-service.redroid.xml:ro
-      # ---- L4-M2 虚拟电话 modem：GitHub CI 编译，GHCR 下发 ----
-      # AT 模拟器守护进程（init class main 拉起，监听 127.0.0.1:8901；
-      # 镜像自带 libril/libreference-ril 经 rild.libargs=-p 8901 连入）
-      - /vol1/redroid/l4/modem/l4-modemd:/vendor/bin/hw/l4-modemd:ro
-      - /vol1/redroid/l4/modem/l4-modemd.rc:/vendor/etc/init/l4-modemd.rc:ro
-      - /vol1/redroid/l4/modem/android.hardware.radio@1.1.xml:/vendor/etc/vintf/manifest/android.hardware.radio@1.1.xml:ro
-      - /vol1/redroid/l4/gnss/android.hardware.gnss-service.redroid-l4:/vendor/bin/hw/android.hardware.gnss-service.redroid-l4:ro
-      - /vol1/redroid/l4/gnss/android.hardware.gnss-service.redroid-l4.rc:/vendor/etc/init/android.hardware.gnss-service.redroid-l4.rc:ro
-      - /vol1/redroid/l4/gnss/android.hardware.gnss.xml:/vendor/etc/vintf/manifest/android.hardware.gnss.xml:ro
-      # ---- L4-M4 虚拟相机：GitHub CI 编译，GHCR 下发 ----
-      - /vol1/redroid/l4/camera/android.hardware.camera.provider-service.redroid-l4:/vendor/bin/hw/android.hardware.camera.provider-service.redroid-l4:ro
-      - /vol1/redroid/l4/camera/android.hardware.camera.provider-service.redroid-l4.rc:/vendor/etc/init/android.hardware.camera.provider-service.redroid-l4.rc:ro
-      - /vol1/redroid/l4/camera/android.hardware.camera.provider.xml:/vendor/etc/vintf/manifest/android.hardware.camera.provider.xml:ro
-      # ---- /dev/snd：用 bind 挂载宿主节点，不要用 devices: ----
-      # 踩坑记录：写 devices: - /dev/snd:/dev/snd 时，Docker 会在容器的 tmpfs /dev 里
-      # **新建**一套设备节点（inode 与宿主不同），并把创建那一刻的 mode 一起复制过去
-      # （宿主是 crw-rw---- root:audio(29)）→ 容器内永远是 0660，宿主再 chmod 也无效。
-      # 后果：音频 HAL 以 uid=1041(audioserver)/gid=1005(audio) 打开 pcmC0D0p 直接
-      #      EACCES，AudioFlinger 拿不到 primary 输出设备（listAudioPorts -19）。
-      # 改成 bind 挂载后，容器用的就是宿主那两个 inode，宿主侧权限改一次全局生效。
-      # 宿主侧配套（权限持久化）：/etc/udev/rules.d/70-redroid-snd.rules
-      #      SUBSYSTEM=="sound", MODE="0666"
+      - /vol1/redroid/data:/data         # Android /data 持久化（环回镜像，见上方说明）
+      # ---- 只剩设备节点类挂载，没有任何 HAL 文件 ----
+      # /dev/snd 必须用 volumes 而不是 devices:
+      #   写 devices: - /dev/snd:/dev/snd 时，Docker 会在容器 tmpfs /dev 里**新建**一套
+      #   设备节点（inode 与宿主不同），并把创建那一刻的 mode 一起复制过去
+      #   （宿主是 crw-rw---- root:audio(29)）→ 容器内永远是 0660，宿主再 chmod 也无效。
+      #   后果：音频 HAL 以 uid=1041(audioserver) 打开 pcmC0D0p 直接 EACCES，
+      #   AudioFlinger 拿不到 primary 输出设备（listAudioPorts -19）。
+      #   bind 挂载后容器用的就是宿主那两个 inode，宿主侧权限改一次全局生效。
+      #   宿主侧配套：/etc/udev/rules.d/70-redroid-snd.rules → SUBSYSTEM=="sound", MODE="0666"
       - /dev/snd:/dev/snd
-      - /dev/input:/dev/input
+      - /dev/input:/dev/input            # 蓝牙遥控直通
     devices:
       - /dev/mali0:/dev/mali0            # Mali-G610 GPU（CSF 私有节点）
       - /dev/dri:/dev/dri                # 显示(VOP/rockchipdrm) + NPU(card1)
@@ -124,10 +83,9 @@ services:
       - /dev/mpp_service:/dev/mpp_service # 硬件视频编解码
       - /dev/rga:/dev/rga                # 2D 硬件加速
       - /dev/udmabuf:/dev/udmabuf        # 用户态 dma-buf
-      # 注意：/dev/snd 不在这里 —— 见上面 volumes 段的说明（devices: 会新建 0660 节点）
     command:
       - "androidboot.redroid_gpu_mode=mali" # GPU 直通：用宿主 Mali 硬件渲染（redroid-rockchip 约定值）
-      # 帧流模式（/ipc/hwcomposer.sock 传 PRIME fd）——已被上面的 drm_hwc 直通取代，不再需要。
+      # 帧流模式（/ipc/hwcomposer.sock 传 PRIME fd）——已被 drm_hwc 直通取代，不再需要。
       # 【历史记录】镜像自带的 hwcomposer.redroid.so 会把合成结果的 dma-buf PRIME fd 经
       #   /ipc/hwcomposer.sock 递给客户端，理论上可做零拷贝直出，但实测：
       #     1) 只开 stream：HWC 有 socket 监听但从不 accept，SF 合成无处交付，
@@ -138,7 +96,7 @@ services:
       # - "androidboot.use_redroid_vnc=1"
       - "androidboot.redroid_magisk=1"     # 启用 Magisk 30700
       # 显示：横向 1920x1080（对齐 HDMI 电视原生分辨率，安卓按横屏渲染，
-      #   HDMI 输出无需旋转/加黑边）。密度沿用默认 320dpi（=1080p@xdpi，与电视盒子一致）。
+      #   HDMI 输出无需旋转/加黑边）。密度沿用默认 320dpi（=1080p@xhdpi，与电视盒子一致）。
       - "androidboot.redroid_width=1920"
       - "androidboot.redroid_height=1080"
       - "androidboot.redroid_fps=60"

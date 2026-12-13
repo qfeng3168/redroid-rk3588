@@ -1,0 +1,54 @@
+name: build-image-redroid
+
+# 把 4 个 L4 HAL 制品镜像 + redroid 基础镜像合成一个自带虚拟外设的镜像，推 GHCR。
+#
+# 这是「官方形态」的落点：HAL 编进镜像的 /vendor，盒子侧 docker pull 一次到位，
+# 不再用 bind mount 把 .so 贴到 /vendor 上。
+#
+# 注意：本工作流只装机型无关的 4 个 L4 服务（sensors/gnss/camera/modem）。
+# RK3588 专有的 HWC / HDMI 音频 / build.prop 走 instances/redroid-a13/Dockerfile.box，
+# 在盒上构建（依赖本机 Mali-G610 与 VOP 通路，放通用 CI 会毒化其他板子）。
+#
+# Dockerfile 是纯 COPY（无 RUN），arm64 交叉构建不需要 QEMU。
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/build-image-redroid.yml"
+      - "instances/redroid-a13/Dockerfile"
+  workflow_run:
+    workflows: ["build-l4-sensors", "build-l4-gnss", "build-l4-camera", "build-l4-modem"]
+    types: [completed]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login GHCR
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and push (arm64)
+        run: |
+          set -euo pipefail
+          img="ghcr.io/${{ github.repository_owner }}/redroid-a13"
+          docker buildx build \
+            --platform linux/arm64 \
+            --build-arg REGISTRY="ghcr.io/${{ github.repository_owner }}" \
+            -f instances/redroid-a13/Dockerfile \
+            -t "$img:l4" \
+            -t "$img:l4-${GITHUB_SHA::7}" \
+            --push \
+            instances/redroid-a13
+          docker buildx imagetools inspect "$img:l4"

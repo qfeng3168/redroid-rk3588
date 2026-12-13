@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1
+# redroid A13 + L4 + RK3588 硬件直通层 —— 盒上构建用（CI 不跑这个文件）。
+#
+# 与 Dockerfile 的分工：
+#   Dockerfile      → 机型无关的 4 个 L4 HAL 服务，CI 可复现，推 GHCR
+#   Dockerfile.box  → 在其上追加 RK3588 专有的显示/音频直通件
+#
+# 为什么这些不放进 CI：
+#   hwcomposer.drm.so 是 AOSP external/drm_hwcomposer（lineage-20.0）用 aospext/aosless
+#   交叉编译出的 aarch64-android33 产物，绑定本机 Mali-G610 + VOP 扫描输出通路；
+#   build.prop 是镜像原版加两行（ro.hardware.hwcomposer=drm 等），跟着基础镜像版本走。
+#   把它们放进通用镜像会在别的板子上直接起不来，所以留在盒上构建。
+#
+# 构建前先准备载荷：
+#   scripts/pack-hwc.sh          # 从运行中的 redroid 容器/宿主目录收集到 ./hwc/
+#   docker build -f Dockerfile.box -t redroid-a13:g98 .
+
+ARG L4_IMAGE=redroid-a13:l4
+FROM ${L4_IMAGE}
+
+# ---- 显示：drm_hwcomposer 直通 VOP 扫描输出（替代镜像自带的虚拟显示 HWC）----
+COPY --chown=0:2000 hwc/lib64/hw/hwcomposer.drm.so            /vendor/lib64/hw/hwcomposer.drm.so
+
+# ---- build.prop：镜像原版 + ro.hardware.hwcomposer=drm + 线性 fb target ----
+COPY --chown=0:2000 hwc/build.prop                            /vendor/build.prop
+
+# ---- init 补充：redroid.common.rc（L4 服务与显示相关的 init 钩子）----
+COPY --chown=0:2000 hwc/etc/init/redroid.common.rc            /vendor/etc/init/redroid.common.rc
+
+# ---- 音频：HDMI 输出 HAL。必须落 /vendor/lib/hw（不是 lib64）----
+#   /vendor/bin/hw/android.hardware.audio.service 是 ELF32/ARM，32 位进程的 linker
+#   只搜 /vendor/lib/hw；放 lib64 会静默不生效（logcat 一行都没有）。
+COPY --chown=0:2000 hwc/lib/hw/audio.primary.redroid.so       /vendor/lib/hw/audio.primary.redroid.so
+COPY --chown=0:2000 hwc/lib/libtinyalsa.so                    /vendor/lib/libtinyalsa.so
+COPY --chown=0:2000 hwc/etc/primary_audio_policy_configuration.xml /vendor/etc/primary_audio_policy_configuration.xml

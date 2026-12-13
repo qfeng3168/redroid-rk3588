@@ -3,3 +3,6 @@ upstream/
 *.deb
 *.zip
 *.tar.gz
+
+# RK3588 直通件载荷：由 scripts/pack-hwc.sh 从盒上收集生成，二进制不入库
+instances/redroid-a13/hwc/

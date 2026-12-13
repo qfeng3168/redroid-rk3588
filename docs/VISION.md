@@ -53,6 +53,26 @@ VMOS Edge 的护城河是产品化程度，不是虚拟化技术；本项目反�
    时 EMFILE panic，表现为实例假死、kernel.log 停在 U-Boot。
 3. **实例数据必须放 `/vol2`（NVMe）。** `/vol1` 是 SATA，实例放上去 I/O 直接掉档。
 
+## 2.5 交付形态：HAL 编进镜像，不做运行时挂载（2026-12-14 决策）
+
+早期把 L4 的 HAL 用 `docker run -v ...:/vendor/bin/hw/xxx` 一条条 bind mount 进去。这条路走不通：
+
+- 镜像本身不知道这些文件存在，`docker pull` 下来的镜像不带 HAL，分发/回滚/OTA 全部不成立；
+- 每次 recreate 靠 compose 那几十行 `-v` 撑着，漏一条就是某个外设静默失效；
+- `/vendor` 在镜像里本来就是真目录（实测 `drwxr-xr-x root root /vendor`），
+  文件本来就该待在镜像层里。
+
+现在的形态：
+
+| 层 | 内容 | 在哪构建 |
+|---|---|---|
+| `instances/redroid-a13/Dockerfile` | 4 个机型无关的 L4 HAL 服务（sensors/gnss/camera/modem），多阶段从 `redroid-l4-*` 制品镜像 COPY | CI（`build-image-redroid.yml`），纯 COPY 无 RUN，arm64 不需 QEMU |
+| `instances/redroid-a13/Dockerfile.box` | RK3588 专有件：`hwcomposer.drm.so`、HDMI 音频 HAL + libtinyalsa、`build.prop`、`redroid.common.rc` | 盒上（依赖本机 Mali-G610 与 VOP 通路，放通用 CI 会毒化其他板子） |
+| `scripts/pack-hwc.sh` | 从生产目录收集上面那批直通件成构建上下文 | 盒上，一次性 |
+
+**SELinux 实测结论：`getenforce` = `Disabled`**，所以写进镜像层不存在上下文标签问题。
+若将来切 enforcing，必须同步 `file_contexts` 与 sepolicy —— 这是本决策唯一的未结项。
+
 ## 3. 里程碑（相对 DESIGN.md 的 M0-M5 追加）
 
 | 里程碑 | 判据 | 状态 |
