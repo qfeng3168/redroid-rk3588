@@ -98,10 +98,22 @@ F6 真机是 Android 17 / SDK 37，但镜像 framework 是 Android 13 / SDK 33�
   SIM `LOADED`；`container_api/get_android_detail` 上报完整 IMEI/号码/ICCID/WiFi/BT。
 - ❌ **framework 上层 App**：所有身份接口仍读不到——`getDeviceId`=-4、`getLine1Number`=null、
   `getSubscriberId`=null、`getSimSerialNumber`=null；`content://telephony/siminfo` 为空。
-  根因：镜像缺 **IRadioConfig HAL**（只有 `android.hardware.radio@1.1.xml`，无 RadioConfig），
-  SubscriptionController 建不了订阅，`subId=-1`（日志 `mSubId = -1`）。
-  要打通上层必须给镜像加 RadioConfig HAL + 让 RIL 上报完整 SIM records，属于 vendor 层改动，
-  尚未做。WiFi SSID / BT 地址同理：HAL 属性有，但上层 WifiManager/BluetoothAdapter 未接入。
+  根因（2026-12-14 深挖后修正）：**不是缺 IRadioConfig HAL**——单卡场景 reference-ril 不需要
+  RadioConfig。真正的断点在 SIM 文件系统：`IccFileHandler` 发 SIM_IO，reference-ril 转成
+  `AT+CRSM=<cmd>,<fileid>`，其中 cmd=192 是 GET_RESPONSE。旧 atmodem 一律回 `144,0`（空 payload），
+  于是 `UiccProfile` 虽 READY，`IccRecords` 却全空（`iccid=null mImsi=null getOperatorNumeric=null`），
+  `SubscriptionInfoUpdater: handleSimLoaded: IccID null` → 不建订阅 → `subId=-1`，上层身份接口全废。
+
+  已做（提交 8b0ae31）：atmodem 移植 Cuttlefish `iccprofile_for_sim0.xml` 的 GET_RESPONSE TLV
+  （EF_ICCID 2FE2 / PL 2F05 / AD 6FAD / FPLMN 6F7B / MSISDN 6F40 / MBI/MBDN/MWIS / FDN），
+  ICCID 内容按 `persist.l4.*` 动态生成 swapped BCD，未定义 EF 回 `106,130`。盒上 aospless 编译、
+  vm3 部署后实测 CRSM 已返回正确 TLV（`AT< +CRSM: 144,0,62178202412183022FE2...`），framework
+  解析出 `sw1:0x90 sw2:0x0 Payload: 6217...`。
+
+  **仍未通**：framework 拿到 GET_RESPONSE TLV 后没有继续发 READ BINARY（日志无 `176,12258`），
+  `mImsi/iccid` 仍 null。剩余工作：对齐 AOSP `IccFileHandler` 读 EF 的完整 APDU 交互（GET_RESPONSE
+  之后如何触发 READ、SELECT AID / logical channel / EF 路径是否要应答 `AT+CGLA`/`AT+CGMS`）。
+  这是 vendor 级深度工作，尚未做。WiFi SSID / BT 地址同理：HAL 属性有，但上层未接入。
 
 ### 0.3 container_api 兼容面（18182）
 
