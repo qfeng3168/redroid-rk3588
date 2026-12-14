@@ -525,12 +525,42 @@ class Handler(BaseHTTPRequestHandler):
                 detail = {}
                 for k in ("ro.build.version.release", "ro.build.version.sdk",
                           "ro.build.fingerprint", "ro.product.model",
+                          "ro.product.brand", "ro.product.device",
                           "ro.serialno", "ro.build.type"):
                     detail[k] = guest_prop(inst["port"], k)
                 gw, gh = guest_size(inst["port"])
                 detail["screen"] = "%dx%d" % (gw, gh)
                 detail["adb_port"] = inst["port"]
                 detail["db_id"] = inst["name"]
+
+                # ---- simulated device identity (from L4 persist props) ----
+                # The AT modem (l4-modemd) answers IMEI/IMSI/MSISDN/ICCID over
+                # +CGSN/+CIMI/+CNUM/+CCID. The same values live in persist.l4.*
+                # so the control plane can report the exact identity the guest
+                # telephony stack sees. profile=esim switches the active set.
+                profile = guest_prop(inst["port"], "persist.l4.modem.profile") or "sim"
+                pfx = "persist.l4.esim." if profile == "esim" else "persist.l4.modem."
+                ident = {}
+                for label, key in (("imei", "imei"), ("imsi", "imsi"),
+                                   ("phone_number", "msisdn"), ("iccid", "iccid"),
+                                   ("operator", "op_long")):
+                    v = guest_prop(inst["port"], pfx + key)
+                    if not v and key == "imei":       # esim profile may lack imei
+                        v = guest_prop(inst["port"], "persist.l4.modem.imei")
+                    if v:
+                        ident[label] = v
+                if ident:
+                    ident["profile"] = profile
+                    detail["sim"] = ident
+                # WiFi / Bluetooth are属性层模拟 (see op-sim props), reported
+                # here so the client shows the same fingerprint as the real device.
+                for label, key in (("wifi_ssid", "persist.l4.wifi.ssid"),
+                                   ("wifi_bssid", "persist.l4.wifi.bssid"),
+                                   ("bt_address", "persist.l4.bt.address"),
+                                   ("bt_name", "persist.l4.bt.name")):
+                    v = guest_prop(inst["port"], key)
+                    if v:
+                        detail[label] = v
                 return self._ok(detail)
 
             return self._json({"code": 404, "msg": "not implemented: " + path}, 404)

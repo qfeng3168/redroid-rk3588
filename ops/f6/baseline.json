@@ -1,0 +1,79 @@
+{
+  "_source": "真机实测 2026-12-14，USB adb serial RFCX618LM4Y (同时 WiFi adb 192.168.1.11)",
+  "device": {
+    "model": "SM-F956B",
+    "brand": "samsung",
+    "device_codename": "q6q",
+    "name": "q6qxxx",
+    "board": "pineapple",
+    "serial": "RFCX618LM4Y",
+    "build_id": "CP2A.260605.016",
+    "fingerprint": "samsung/q6qxxx/q6q:17/CP2A.260605.016/F956BXXS4EZK4:user/release-keys",
+    "android": "17",
+    "sdk": "37",
+    "marketing_name": "Galaxy Z Fold6"
+  },
+  "display": {
+    "width": 968,
+    "height": 2376,
+    "density": 420,
+    "note": "外屏(cover)竖屏形态；内屏 2160x1856@374dpi",
+    "refresh_hz": 120
+  },
+  "sim": {
+    "multisim": "dsds",
+    "esim_support": true,
+    "active": [
+      {
+        "slot": 1,
+        "type": "esim",
+        "carrier": "Google Fi",
+        "display_name": "eSIM 10",
+        "mcc": "310",
+        "mnc": "240",
+        "operator_alpha": "T-Mobile",
+        "number": "+1210XXXXXXX",
+        "icc_prefix": "890124027",
+        "imsi_prefix": "310240277",
+        "country": "us",
+        "carrier_id": 1989
+      },
+      {
+        "slot": 0,
+        "type": "physical",
+        "carrier": "giffgaff",
+        "display_name": "英国",
+        "spn": "中国移动 | giffgaff",
+        "mcc": "234",
+        "mnc": "10",
+        "number": "+4477XXXXXXX",
+        "icc_prefix": "894411006",
+        "imsi_prefix": "234100876",
+        "country": "gb",
+        "carrier_id": 2118
+      }
+    ],
+    "profiles_installed": 13,
+    "esim_profiles": ["Google Fi", "CMLink", "Red Bull MOBILE", "Roamless", "Firsty", "Moldtelecom", "CMLink", "eSIM 11"]
+  },
+  "wifi": {
+    "ssid": "qfeng",
+    "bssid": "38:9e:80:6d:fb:0b",
+    "mac": "9e:98:f0:a1:40:3e",
+    "ip": "192.168.1.13",
+    "security": "wpa2-psk",
+    "standard": "11ax",
+    "rssi_dbm": -19,
+    "link_speed_mbps": 1200,
+    "frequency_mhz": 5180
+  },
+  "bluetooth": {
+    "address": "24:24:B7:1A:DB:48",
+    "name": "Willow 的 Z Fold6"
+  },
+  "imei": {
+    "note": "shell 层无 READ_PRIVILEGED_PHONE_STATE 权限，IMEI 未采到；按 SM-F956B 生成合规 TAC",
+    "slot1": "355762060000001",
+    "slot2": "355762060000002"
+  }
+}
