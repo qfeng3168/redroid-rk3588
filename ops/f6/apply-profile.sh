@@ -7,7 +7,12 @@
 #
 # What it does:
 #   1. boot args  -> cover display 968x2376 @ 420dpi (physical size, no wm override)
-#   2. build.prop -> SM-F956B / q6q / Android 17 fingerprint (bind-mounted)
+#   2. build.prop -> SM-F956B / q6q / F6 fingerprint (bind-mounted).
+#      NOTE: ro.build.version.{release,sdk} are intentionally NOT overridden —
+#      the image framework is Android 13 / SDK 33. Claiming SDK 37 there makes
+#      system_server load A17 compat branches against an A13 framework and
+#      crash-loop (all telephony/wifi/bt services fail to register). The
+#      "17" in ro.build.fingerprint is display-only and is safe to keep.
 #   3. persist.l4.* -> SIM/eSIM identity read by the replacement AT modem
 #   4. persist.l4.{wifi,bt}.* -> WiFi/BT fingerprint reported by container_api
 #
@@ -81,8 +86,9 @@ ro.build.display.id=%s
 ro.build.flavor=q6qxxx-user
 ro.build.description=q6qxxx-user 17 %s F956BXXS4EZK4 release-keys
 ro.build.fingerprint=%s
-ro.build.version.release=17
-ro.build.version.sdk=37
+# ro.build.version.{release,sdk} left at image values (13/33). Overriding to
+# 17/37 crash-loops system_server: the A13 framework cannot run A17 compat.
+# The "17" token in the fingerprint above is enough for display-level ID.
 ro.build.version.security_patch=2026-06-01
 ro.build.version.incremental=F956BXXS4EZK4
 ro.config.marketing_name=Galaxy Z Fold6
