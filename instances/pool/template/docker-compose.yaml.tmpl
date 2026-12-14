@@ -1,0 +1,45 @@
+# Managed by redroid-inst mgr.sh -- rendered from template, do not edit.
+# Headless cloud-phone profile: stock virtual-display HWC (no DRM/HDMI --
+# that belongs to the legacy production instance), shared L4 stack,
+# per-instance vendor build.prop (stock + L4-M2 radio props only).
+services:
+  __NAME__:
+    image: kingfalse/redroid-rk3588:lineage-20
+    container_name: __NAME__
+    privileged: true
+    restart: "no"
+    ports:
+      - "__ADB_PORT__:5555"
+    volumes:
+      - __DATA_DIR__:/data
+      - __ROOT__/template/vendor.build.prop:/vendor/build.prop:ro
+      - /vol1/redroid/l4/audio/audio.primary.redroid.so:/vendor/lib/hw/audio.primary.redroid.so:ro
+      # ---- L4 stack: shared CI artifacts from the production tree (ro) ----
+      - /vol1/redroid/l4/sensors/android.hardware.sensors-service.redroid:/vendor/bin/hw/android.hardware.sensors-service.redroid:ro
+      - /vol1/redroid/l4/sensors/android.hardware.sensors-service.redroid.rc:/vendor/etc/init/android.hardware.sensors-service.redroid.rc:ro
+      - /vol1/redroid/l4/sensors/android.hardware.sensors-service.redroid.xml:/vendor/etc/vintf/manifest/android.hardware.sensors-service.redroid.xml:ro
+      - /vol1/redroid/l4/modem/l4-modemd:/vendor/bin/hw/l4-modemd:ro
+      - /vol1/redroid/l4/modem/l4-modemd.rc:/vendor/etc/init/l4-modemd.rc:ro
+      - /vol1/redroid/l4/modem/android.hardware.radio@1.1.xml:/vendor/etc/vintf/manifest/android.hardware.radio@1.1.xml:ro
+      - /vol1/redroid/l4/gnss/android.hardware.gnss-service.redroid-l4:/vendor/bin/hw/android.hardware.gnss-service.redroid-l4:ro
+      - /vol1/redroid/l4/gnss/android.hardware.gnss-service.redroid-l4.rc:/vendor/etc/init/android.hardware.gnss-service.redroid-l4.rc:ro
+      - /vol1/redroid/l4/gnss/android.hardware.gnss.xml:/vendor/etc/vintf/manifest/android.hardware.gnss.xml:ro
+      - /vol1/redroid/l4/camera/android.hardware.camera.provider-service.redroid-l4:/vendor/bin/hw/android.hardware.camera.provider-service.redroid-l4:ro
+      - /vol1/redroid/l4/camera/android.hardware.camera.provider-service.redroid-l4.rc:/vendor/etc/init/android.hardware.camera.provider-service.redroid-l4.rc:ro
+      - /vol1/redroid/l4/camera/android.hardware.camera.provider.xml:/vendor/etc/vintf/manifest/android.hardware.camera.provider.xml:ro
+    devices:
+      - /dev/mali0:/dev/mali0
+      - /dev/dri:/dev/dri
+      - /dev/dma_heap:/dev/dma_heap
+      - /dev/mpp_service:/dev/mpp_service
+      - /dev/rga:/dev/rga
+      - /dev/udmabuf:/dev/udmabuf
+    command:
+      - "androidboot.redroid_gpu_mode=mali"
+      - "androidboot.redroid_magisk=1"
+      - "androidboot.redroid_width=__WIDTH__"
+      - "androidboot.redroid_height=__HEIGHT__"
+      - "androidboot.redroid_fps=__FPS__"
+      - "androidboot.redroid_dpi=__DPI__"
+      - "ro.build.characteristics=default"
+    shm_size: "2gb"

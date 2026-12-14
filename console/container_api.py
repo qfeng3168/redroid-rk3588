@@ -63,7 +63,6 @@ MGR = os.environ.get("CONTAINER_API_MGR", os.path.join(ROOT, "mgr.sh"))
 # compose files live outside ROOT so mgr.sh does not own them.
 LEGACY = {"redroid": 5555, "redroid2": 5556}
 
-STREAM_W = 960          # encoder width; height follows the guest aspect
 CACHE_TTL = 4.0
 _cache = {}
 _cache_lock = threading.Lock()
@@ -274,15 +273,26 @@ def device_obj(inst):
 
 
 def stream_size(w, h):
-    """Match the guest aspect; a fixed 960x540 stretched 16:10 content."""
+    """Encoder size, derived from the guest's real aspect ratio.
+
+    Two hard constraints learned on this box:
+      - a fixed 960x540 stretches non-16:9 content (the pool runs everything
+        from 1280x800 TV boxes to 1440x3088 phones);
+      - scaling by width alone blows up portrait panels -- 1440x3088 at
+        width 960 becomes 960x2059, which screenrecord rejects outright
+        (it emits an empty stream). Cap the long edge instead.
+    """
     try:
         w, h = int(w), int(h)
     except (TypeError, ValueError):
-        return "%dx540" % STREAM_W
+        return "960x540"
     if w <= 0 or h <= 0:
-        return "%dx540" % STREAM_W
-    sh_ = int(round(h * STREAM_W / float(w) / 2.0) * 2)
-    return "%dx%d" % (STREAM_W, max(2, sh_))
+        return "960x540"
+    long_edge, short_edge = max(w, h), min(w, h)
+    scale = min(1.0, 1280.0 / long_edge, 720.0 / short_edge)
+    sw = max(2, int(round(w * scale / 2.0)) * 2)
+    sh = max(2, int(round(h * scale / 2.0)) * 2)
+    return "%dx%d" % (sw, sh)
 
 
 def lifecycle(inst, action):

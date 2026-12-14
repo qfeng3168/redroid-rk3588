@@ -20,24 +20,62 @@
 
 ### 0.2 实例池
 
-`/vol1/redroid-inst/` 由 `mgr.sh` 管理，托管实例 index ≥ 2、adb 端口 `5555+index`、
-`data.img` 为 24G ext4 loop 镜像：
+`/vol1/redroid-inst/` 由 `mgr.sh` 管理（仓库镜像：`instances/pool/`），托管实例
+index ≥ 2、adb 端口 `5555+index`、`data.img` 为 24G ext4 loop 镜像：
 
 ```bash
-/vol1/redroid-inst/mgr.sh list                 # 全部实例状态
-/vol1/redroid-inst/mgr.sh create vm3 3 1920 1080 60
+/vol1/redroid-inst/mgr.sh list                                  # 全部实例状态
+/vol1/redroid-inst/mgr.sh create vm3 3 1440 3088 60 420         # name index w h fps dpi
 /vol1/redroid-inst/mgr.sh start|stop|restart|destroy vm3
 ```
+
+`create` 的第 6 个参数是 dpi，渲染成 `androidboot.redroid_dpi`——面板尺寸和密度
+都在 boot args 里定，**不是** `wm size` 的运行时 override。这比 override 干净：
+`wm size` 报的就是 Physical size，应用拿到的就是面板真值。
 
 legacy 手工实例 `redroid`(5555) / `redroid2`(5556) 不在 `mgr.sh` 管辖内，用 `docker start/stop`。
 
 实测（2026-12-14）：
 
 ```
-vm2     adb 5557  absent   data.img 25GB（11-05 建，有真实数据）
-redroid adb 5555  running  1280x800@160dpi（wm size override，非物理 1920x1080）
-redroid2 adb 5556 absent
+vm2     adb 5557  stopped  1920x1080   data.img 25GB（11-05 建，有真实数据）
+vm3     adb 5558  running  1440x3088@420dpi  SM-N9860  ← N20U 形态
+redroid adb 5555  running  1280x800@160dpi（wm size override，物理 1920x1080）← 生产，TV 形态
+redroid2 adb 5556 stopped  1920x1080
 ```
+
+### 0.2.1 设备身份补丁（N20U）
+
+`ops/n20/apply-profile.sh <instance> [adb_port]` 把一个实例改造成 Galaxy Note20 Ultra。
+三件事，值全部取自 `ops/n20/baseline.json`：
+
+1. **面板**：只校验（`wm size` 应等于 `hardware.display.physical`），不改——面板由
+   boot args 决定，要改必须 `destroy` + `create`。
+2. **身份**：把 `/system/build.prop` 抽到 `<instance>/system.build.prop`，末尾追加
+   `ro.product.system.*` / `ro.build.*` / `ro.sf.lcd_density`，再以 bind mount 覆盖进
+   容器。为什么要换文件而不是 `setprop`：`ro.*` 运行期不可写，而这个镜像虽然带
+   `androidboot.redroid_magisk=1`，实际**没有 magisk / resetprop 二进制**。
+3. **persona**：补齐 `persist.l4.*`——modem/esim 的运营商（按 IMSI 前 5 位推 MCCMNC）、
+   sensors/gnss/camera/mic 默认值。
+
+幂等，可重复跑。实测 vm3：
+
+```
+ro.product.model      SM-N9860
+ro.product.brand      samsung
+ro.product.device     c2q
+ro.product.name       c2qzcx
+ro.build.fingerprint  samsung/c2qzcx/c2q:13/TP1A.220624.014/N9860ZCSDHYD1:user/release-keys
+ro.build.id           TP1A.220624.014
+security_patch        2025-03-01
+wm size               1440x3088   density 420
+```
+
+重启后全部保持（build.prop 走 bind mount，persona 是 `persist.*` 落 /data）。
+
+**注意**：`ro.build.type` 仍是 `userdebug`、签名仍是 `test-keys`，与指纹里的
+`user/release-keys` 不一致。这是刻意保留的（要 `adb root` 做控制面），代价是
+Play Integrity 过不了——需要过完整性检测时再单独处理。
 
 ### 0.3 container_api 兼容面（18182）
 
