@@ -1,0 +1,20 @@
+[Unit]
+Description=redroid container_api compat (VMOS Edge client face, A13/RK3588)
+Documentation=https://github.com/qfeng3168/redroid-rk3588
+# Replaces cvd-bridge.service, which fronted the Cuttlefish A17 container that
+# was removed on 2026-12-06 and had been reporting a dead instance ever since.
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+Environment=BRIDGE_PORT=18182
+Environment=REDROID_INST_ROOT=/vol1/redroid-inst
+Environment=CONTAINER_API_ADB=/srv/console/adb
+Environment=CONTAINER_API_MGR=/vol1/redroid-inst/mgr.sh
+ExecStart=/usr/bin/python3 /srv/console/container_api.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

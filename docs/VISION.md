@@ -21,13 +21,13 @@
 
 | # | VMOS Edge 能力 | 本项目对应 | 状态 | 落点 |
 |---|---|---|---|---|
-| 1 | 容器化运行 Android | redroid（A13，生产在跑）+ Cuttlefish（A17，验证通过） | ✅ | `/vol1/redroid`、`/vol2/cuttlefish` |
-| 2 | 多版本 Android 并行 | A13 redroid / A17 cuttlefish 两条独立轨 | 🟡 | 两轨各自为政，未统一编排 |
-| 3 | 单盒多实例并行 | redroid + redroid2 双实例；cvd 支持 `-num_instances` | 🟡 | 缺统一实例管理器 |
-| 4 | 按硬件性能自动分配资源 | 无 | ❌ | `scripts/cvd-instance.sh` 需补容量守卫 |
-| 5 | 性能可调（CPU/内存/分辨率/FPS） | redroid 用 `androidboot.redroid_width/height/fps`；cvd 用 `-memory_mb -cpus` | 🟡 | 参数散落，未进控制台 |
-| 6 | 实时投屏 + 键鼠控制 | `console/` 已实现 ws 投屏（screenrecord + JMuxer） | 🟡 | 只读画面，无输入注入 |
-| 7 | 文件拖拽 / 截图 / 录屏 | `apk_*.sh` 脚本族可 adb push/install | 🟡 | 无 UI 入口 |
+| 1 | 容器化运行 Android | redroid A13（生产在跑，SDK 33 / userdebug） | ✅ | `/vol1/redroid` |
+| 2 | 多版本 Android 并行 | **仅 A13**。A16 官方预构建已下线、A17 cvd 容器已删（2026-12-06），两轨均退役 | ❌ | 决策见 `docs/DESIGN.md` |
+| 3 | 单盒多实例并行 | `mgr.sh` 托管池（index≥2，adb 5555+N，24G data.img）+ legacy `redroid`/`redroid2` | ✅ | `/vol1/redroid-inst` |
+| 4 | 按硬件性能自动分配资源 | 无 | ❌ | 需补容量守卫（15G 内存是硬约束） |
+| 5 | 性能可调（CPU/内存/分辨率/FPS） | 建实例时定 `WIDTH/HEIGHT/FPS`（`mgr.sh create`）；运行期 `wm size/density` | 🟡 | 未进控制台 UI |
+| 6 | 实时投屏 + 键鼠控制 | `console/`（8088）与 `container_api`（18182）均实现 H.264 推流 + 触摸/按键注入 | ✅ | 实测 TTFB 0.42s |
+| 7 | 文件拖拽 / 截图 / 录屏 | `container_api/v1/screenshots` 已通；push/install 走 `apk_*.sh` | 🟡 | 无 UI 入口 |
 | 8 | ADB 接入 | 5555 端口映射 + `adb connect` | ✅ | — |
 | 9 | Logcat 调试 | `docker logs` / `adb logcat` 手工 | 🟡 | 未进控制台 |
 | 10 | 每实例独立存储、互不干扰 | 每实例独立 `/data` 卷（`/vol1/redroid/data`） | ✅ | compose 模板化 |
@@ -104,15 +104,18 @@ rm <name> --keep-data      删实例但保留数据盘（挪到 instances/.orpha
 
 | 里程碑 | 判据 | 状态 |
 |---|---|---|
-| M3 CV 轨成立 | A17 `boot_completed=1`，35s/2.68GiB | ✅ 2026-10-27 |
+| M3 CV 轨成立 | A17 `boot_completed=1`，35s/2.68GiB | ⛔ 已退役（cvd 容器 2026-12-06 删除） |
 | M4 gfxstream 探索 | 结论：stock G98 栈不可行 | ✅ 已定论，不阻塞 |
-| **M6 实例编排** | 一条命令建/起/停/删实例，参数可调 | 进行中（`scripts/cvd-instance.sh`） |
-| **M7 控制台接管实例** | Web 端看到实例列表、开关机、调参 | 待做（扩 `console/`） |
-| **M8 镜像闸门** | 非钉死 build id / sha256 不符的镜像拒绝启动 | 待做 |
-| **M9 对外 API** | REST 建实例 + adb 通道 + 脚本下发 | 待做 |
+| **M6 实例编排** | 一条命令建/起/停/删实例，参数可调 | ✅ `mgr.sh create/start/stop/restart/destroy/list`，实测 vm2 有 25G 数据盘 |
+| **M7 控制台接管实例** | Web 端看到实例列表、开关机、调参 | ✅ `console/`（8088）+ `container_api`（18182），投屏+输入+生命周期+L4 调参 |
+| **M8 镜像闸门** | 非钉死 build id / sha256 不符的镜像拒绝启动 | 待做（A17 的 build-a17.yml 闸门已作废，需按 A13 镜像重做） |
+| **M9 对外 API** | REST 建实例 + adb 通道 + 脚本下发 | 🟡 `container_api/v1` 已覆盖 run/stop/reboot/input/screenshots/detail；缺 `create` 与脚本下发 |
 
 ## 4. 明确不做
 
 - 不做 PC 桌面客户端（VMOS Edge 是 PC 客户端形态；本项目走 Web，降低分发成本）。
-- 不做 Android 10 等老版本（RK3588 上只有 A13 redroid 和 A17 cuttlefish 两套基线跑得动）。
+  但保留 `container_api/v1` 兼容面，让 vmos-edge-desktop 这类现成客户端能直接连。
+- **不做 A16 / A17**（2026-12-14 定）：A16 官方预构建已下线、只能自己 sync 编译，
+  15G 内存跑 soong bootstrap 必 OOM；A17 依赖的 cvd 容器已删除，且补丁需从 A16 移植
+  （22 个里 8 个失败）。两者都缺「预构建」这一前提，A13 是唯一可交付基线。
 - 不做公网中转 / 云端多盒集群（本地盒子定位，跨盒管理留给后续）。

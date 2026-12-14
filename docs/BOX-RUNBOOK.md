@@ -1,4 +1,76 @@
-# 盒上运行手册（G98 / RK3588，2026-10-27 实测跑通）
+# 盒上运行手册（G98 / RK3588）
+
+> **2026-12-14 决策：基线定为 A13（redroid）。** 下面的 Cuttlefish / A17 内容全部
+> 作废，仅作历史记录保留——cvd 容器已于 2026-12-06 删除，A16 官方预构建已下线
+> （详见 `docs/DESIGN.md`）。A13 的现状看本节，A17 的内容从 §1 开始，不要再执行。
+
+## 0. A13 现状（2026-12-14 实测）
+
+### 0.1 盒上服务地图
+
+| 服务 | 端口 | 作用 |
+|---|---|---|
+| `redroid`（docker） | 5555 | 生产实例，`redroid-a13:g98`，A13 / SDK 33 / userdebug |
+| `redroid-console.service` | 8088 | 原生 L4 控制台：实例列表、`mgr.sh` 生命周期、L4 六模块调参、网页推流 |
+| `redroid-bridge.service` | 18182 | VMOS Edge 客户端兼容面（`container_api/v1`），本手册 §0.3 |
+| `redroid-data.service` | — | `/data` ext4 loop 镜像挂载 |
+| `redroid-hwc-prep.service` | — | **failed**，DRM/KMS 直通前置；与 HDMI 输出相关，走 adb 投屏时不影响 |
+
+`cvd-bridge.service` 已 `disable --now`，被 `redroid-bridge.service` 取代。
+
+### 0.2 实例池
+
+`/vol1/redroid-inst/` 由 `mgr.sh` 管理，托管实例 index ≥ 2、adb 端口 `5555+index`、
+`data.img` 为 24G ext4 loop 镜像：
+
+```bash
+/vol1/redroid-inst/mgr.sh list                 # 全部实例状态
+/vol1/redroid-inst/mgr.sh create vm3 3 1920 1080 60
+/vol1/redroid-inst/mgr.sh start|stop|restart|destroy vm3
+```
+
+legacy 手工实例 `redroid`(5555) / `redroid2`(5556) 不在 `mgr.sh` 管辖内，用 `docker start/stop`。
+
+实测（2026-12-14）：
+
+```
+vm2     adb 5557  absent   data.img 25GB（11-05 建，有真实数据）
+redroid adb 5555  running  1280x800@160dpi（wm size override，非物理 1920x1080）
+redroid2 adb 5556 absent
+```
+
+### 0.3 container_api 兼容面（18182）
+
+给 vmos-edge-desktop 用，端点与已退役的 cvd-bridge 完全一致，客户端无需改动。
+实现在 `console/container_api.py`，实例发现逻辑与 `console.py` 共用同一份规则。
+
+```bash
+B=http://127.0.0.1:18182
+curl -s -X POST $B/v1/heartbeat -d '{}'
+curl -s -X POST $B/v1/systeminfo -d '{}'
+curl -s -X POST $B/container_api/v1/get_db -d '{}'
+curl -s -X POST $B/container_api/v1/get_android_detail -d '{"db_id":"redroid"}'
+curl -s -X POST $B/container_api/v1/screenshots -d '{"db_id":"redroid"}' -o s.png
+curl -s -X POST $B/container_api/v1/input -d '{"db_id":"redroid","action":"tap","x":640,"y":400}'
+curl -s -X POST $B/container_api/v1/run    -d '{"db_id":"vm2"}'   # mgr.sh start
+curl -s -X POST $B/container_api/v1/stop   -d '{"db_id":"vm2"}'
+curl -s -X POST $B/container_api/v1/reboot -d '{"db_id":"vm2"}'
+```
+
+浏览器直接看画面：`http://<box>:18182/stream?db_id=redroid`（jmuxer 解 H.264）。
+
+实测（2026-12-14）：握手 101 + accept 校验通过；6s 内 26 个 binary frame / 152KB；
+NAL 序列 `SPS→PPS→SEI→IDR→P`；**TTFB 0.42s**；截图 200 / PNG magic 正确；
+未运行实例正确返回 409，未知实例 404，非法动作 400。
+
+投屏走 `adb exec-out screenrecord --output-format=h264`，**不需要 scrcpy，也不需要 HDMI**。
+两个坑已修：
+- 推流尺寸必须按 guest 实际宽高比算（`1280x800 → 960x600`），写死 `960x540` 会拉伸
+- 读流必须用 `read1()` 而非 `read(65536)`，否则静态画面下会攒满 64KB 才转发，首帧延迟数秒
+
+---
+
+# 以下为 A17 / Cuttlefish 历史记录（已作废，勿执行）
 
 全链：CI 建 host 包 → CI 打容器镜像 → GHCR → 盒子经 1ms 镜像拉取 → docker run → launch_cvd。
 宿主机（fnOS）不装任何包、不动网络配置；CVD 网络建在容器自己的 netns 里。

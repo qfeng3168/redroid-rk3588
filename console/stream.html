@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>redroid A13 控制台</title>
+<style>
+  body { margin:0; background:#111; color:#ddd; font-family:system-ui,sans-serif; }
+  #bar { padding:6px 10px; display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  button { background:#222; color:#ddd; border:1px solid #444; border-radius:4px; padding:4px 10px; cursor:pointer; }
+  button:hover { background:#2c2c2c; }
+  select, input { background:#1a1a1a; color:#ddd; border:1px solid #444; border-radius:4px; padding:4px 6px; }
+  #wrap { display:flex; justify-content:center; }
+  video { max-width:100vw; max-height:calc(100vh - 48px); background:#000; }
+  #st { color:#8f8; font-size:12px; margin-left:auto; }
+  #st.err { color:#f88; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <select id="dev"></select>
+  <button data-k="4">返回</button>
+  <button data-k="3">主页</button>
+  <button data-k="187">最近</button>
+  <button data-k="24">音量+</button>
+  <button data-k="25">音量-</button>
+  <button data-k="26">电源</button>
+  <input id="txt" placeholder="输入文字后回车" size="16">
+  <span id="st">连接中…</span>
+</div>
+<div id="wrap"><video id="v" autoplay muted playsinline></video></div>
+<script src="/jmuxer.min.js"></script>
+<script>
+const q = new URLSearchParams(location.search);
+const v = document.getElementById('v');
+const st = document.getElementById('st');
+const devSel = document.getElementById('dev');
+
+let DB_ID = q.get('db_id') || null;
+let GW = 1920, GH = 1080;          // guest size, read from the bridge (not hardcoded)
+let jmuxer = null, ws = null;
+
+function say(msg, isErr) {
+  st.textContent = msg;
+  st.className = isErr ? 'err' : '';
+}
+function newMuxer() {
+  if (jmuxer) { try { jmuxer.destroy(); } catch (e) {} }
+  jmuxer = new JMuxer({ node: 'v', mode: 'video', flushingTime: 0, debug: false });
+}
+
+async function api(path, body) {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {})
+  });
+  return r.json();
+}
+
+// The bridge reports the guest's *effective* size (wm size override), which is
+// what input coordinates must map to. Hardcoding 1920x1080 here is what made
+// taps land off-target when the guest had been overridden to 1280x800.
+async function loadDevices() {
+  const res = await api('/container_api/v1/get_db');
+  const list = (res.data && res.data.list) || [];
+  if (!list.length) { say('没有可用实例', true); return; }
+  devSel.innerHTML = '';
+  for (const d of list) {
+    const o = document.createElement('option');
+    o.value = d.db_id;
+    o.textContent = `${d.db_id} · ${d.state} · ${d.width}x${d.height}`;
+    if (d.db_id === DB_ID) o.selected = true;
+    devSel.appendChild(o);
+  }
+  const cur = list.find(d => d.db_id === DB_ID) || list.find(d => d.state === 'running') || list[0];
+  DB_ID = cur.db_id;
+  devSel.value = DB_ID;
+  GW = parseInt(cur.width, 10) || 1920;
+  GH = parseInt(cur.height, 10) || 1080;
+  if (cur.state !== 'running') { say('实例 ' + DB_ID + ' 状态：' + cur.state, true); return false; }
+  return true;
+}
+
+function connect() {
+  if (ws) { try { ws.close(); } catch (e) {} }
+  newMuxer();
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws/stream?db_id=${encodeURIComponent(DB_ID)}`);
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => say(`已连接 ${DB_ID} (${GW}x${GH})`);
+  ws.onclose = () => say('已断开', true);
+  ws.onerror = () => say('连接错误', true);
+  ws.onmessage = (ev) => {
+    if (typeof ev.data === 'string') {
+      try { const m = JSON.parse(ev.data); if (m.type === 'restart') newMuxer(); } catch (e) {}
+      return;
+    }
+    jmuxer.feed({ video: new Uint8Array(ev.data) });
+  };
+}
+
+async function input(obj) {
+  await api('/container_api/v1/input', Object.assign({ db_id: DB_ID }, obj));
+}
+function toGuest(e) {
+  const r = v.getBoundingClientRect();
+  return {
+    x: Math.round((e.clientX - r.left) / r.width * GW),
+    y: Math.round((e.clientY - r.top) / r.height * GH)
+  };
+}
+
+let down = null;
+v.addEventListener('pointerdown', (e) => { down = Object.assign({ t: Date.now() }, toGuest(e)); });
+v.addEventListener('pointerup', (e) => {
+  if (!down) return;
+  const up = toGuest(e);
+  const moved = Math.abs(up.x - down.x) + Math.abs(up.y - down.y);
+  if (moved > 24) {
+    input({ action: 'swipe', x: down.x, y: down.y, x2: up.x, y2: up.y,
+            ms: Math.min(900, Date.now() - down.t) });
+  } else {
+    input({ action: 'tap', x: up.x, y: up.y });
+  }
+  down = null;
+});
+document.querySelectorAll('button[data-k]').forEach(b =>
+  b.addEventListener('click', () => input({ action: 'key', key: parseInt(b.dataset.k, 10) })));
+document.getElementById('txt').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.value) { input({ action: 'text', text: e.target.value }); e.target.value = ''; }
+});
+devSel.addEventListener('change', async () => {
+  DB_ID = devSel.value;
+  await loadDevices();
+  connect();
+});
+
+(async () => {
+  const ready = await loadDevices();
+  if (ready !== false) connect();
+})();
+</script>
+</body>
+</html>
