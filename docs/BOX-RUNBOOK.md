@@ -137,8 +137,14 @@ F6 真机是 Android 17 / SDK 37，但镜像 framework 是 Android 13 / SDK 33�
     用 `SIGEV_THREAD` + `SCHED_FIFO`（需 `CAP_SYS_NICE`），alarm clock 用
     `CLOCK_BOOTTIME_ALARM`（需 `CAP_WAKE_ALARM`）；而 zygote fork 的 app 进程 `CapEff=0`、
     `ulimit -r=0`。`bluetooth.hardware.wakeup_supported=false` 只换 clock 不改 RT 线程，
-    实测无效（已回滚）。sepolicy 允许 bluetooth 用这两个 cap 也没用——cap 在 fork 时就丢了。
-    要打通须改 zygote 的 capability/rlimit 或重编 btservices apex——同样超出范围，生产镜像亦如此。
+    实测无效（已回滚）。进一步试过 **Docker `ulimits: rtprio 99`**：容器/init/app 进程的
+    `ulimit -r` 确实变成 99，但 bionic（64 位）的 `pthread_create` 在 `sched_setscheduler(SCHED_FIFO)`
+    失败时**直接 `return errno`**（`pthread_create.cpp:207`，无降级路径），仍 FATAL（已回滚）。
+    根因在内核：host 为 `CONFIG_RT_GROUP_SCHED=y` + cgroup v2 无 `cpu.rt.max` 接口，RT 带宽被锁死；
+    铁证是 **host 上 root 执行 `chrt -f 1 sleep 0.1` 也返回 Operation not permitted**——
+    连宿主 root 都无法设 SCHED_FIFO，容器层无解。sepolicy 允许 bluetooth 用 cap 也没用——cap 在 fork
+    时就丢了。要打通须改 host 内核 RT 配置（给 RT 组配 runtime 或重编内核关 RT_GROUP_SCHED）
+    或重编 btservices apex——属运维/内核层决策，超出容器范围，生产镜像亦如此。
   - **交付形态**：WiFi/BT 身份通过 `persist.l4.*` 属性 + `container_api/get_android_detail` 上报
     （实测返回 `wifi_ssid=qfeng / wifi_bssid=38:9e:80:6d:fb:0b / bt_address=24:24:B7:1A:DB:48 /
     bt_name=Willow 的 Z Fold6`），即"控制面/属性层模拟"，与 VMOS Edge 的产品形态一致。
