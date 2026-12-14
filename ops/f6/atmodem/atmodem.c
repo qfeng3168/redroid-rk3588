@@ -52,42 +52,45 @@ static void trim(char*s){ size_t n=strlen(s); while(n&&(s[n-1]=='\r'||s[n-1]=='\
 
 /* ---- SIM file system emulation -------------------------------------------
  * reference-ril turns RIL_REQUEST_SIM_IO into AT+CRSM=<cmd>,<fileid>,p1,p2,p3
- * where cmd 192 (0xC0) = GET RESPONSE (read EF meta TLV), 176 (0xB0) =
- * READ BINARY, 178 (0xB2) = READ RECORD. The AOSP reference-ril does not
- * parse a real SIM; we must answer with the same APDU TLVs a SIM would.
- * TLVs below are taken from Cuttlefish's iccprofile_for_sim0.xml (AOSP),
- * which is known-good against the same IccFileHandler/SIMRecords code.
- * Without GET RESPONSE data the UiccProfile goes READY but IccRecords stays
- * empty -> SubscriptionInfoUpdater never creates a subscription -> subId=-1
- * -> getDeviceId()/getLine1Number()/getSubscriberId() all fail.
+ * where cmd 192 (0xC0) = GET RESPONSE (read EF meta), 176 (0xB0) = READ BINARY,
+ * 178 (0xB2) = READ RECORD.
+ *
+ * CRITICAL: IccFileHandler.handleMessage(EVENT_GET_BINARY_SIZE_DONE) parses the
+ * GET RESPONSE payload at FIXED byte offsets, not BER-TLV:
+ *   data[6]        must == TYPE_EF (4)
+ *   data[13]       must == EF_TYPE_TRANSPARENT (0) or LINEAR_FIXED (3)
+ *   size = data[2]<<8 | data[3]
+ * Cuttlefish's iccprofile BER-TLVs (62 17 82 02 ...) FAIL these checks
+ * (data[6]=0x83) -> IccFileTypeMismatch -> no READ BINARY ever issued ->
+ * IccRecords stays empty -> subId=-1. So we emit the classic 15-byte
+ * TS 51.011 EF descriptor the framework actually expects.
  */
 struct sim_ef { int id; const char *get_resp; const char *read_bin; };
-/* get_resp: payload after "144,0," (empty string => +CRSM: 144,0).
- * read_bin: payload for READ BINARY p1=0; NULL => use 106,130 (not found). */
+/* get_resp: 15-byte classic descriptor hex after "144,0,".
+ * read_bin: payload for READ BINARY/RECORD; NULL => 106,130 (not found). */
 static const struct sim_ef SIM_EFS[] = {
-    /* EF_ICCID: get TLV fixed; READ value generated dynamically (see below) */
-    { 0x2FE2, "62178202412183022FE28A01058B032F06038002000A880110", NULL },
-    /* EF_PL (language) */
-    { 0x2F05, "62178202412183022F058A01058B032F060280020004880128", "FFFFFFFF" },
-    /* EF_DIR */
-    { 0x2F00, "621A8205422100300483022F008A01058B032F0601800200C08801F0", NULL },
-    /* EF_AD (administrative data) */
-    { 0x6FAD, "62178202412183026FAD8A01058B036F060180020004880118", "00000003" },
-    /* EF_FPLMN (forbidden PLMNs) */
-    { 0x6F7B, "621C8202412183026F7BA5038001718A01058B036F06038002001E880168",
+    /* EF_ICCID: size 10 transparent; READ value generated from persist.l4.* */
+    { 0x2FE2, "0000000A0000040000002FE2000000", NULL },
+    /* EF_IMSI: size 9 transparent (CIMI is the read source, but size probe must pass) */
+    { 0x6F07, "000000090000040000006F07000000", NULL },
+    /* EF_PL (language) size 4 transparent */
+    { 0x2F05, "000000040000040000002F05000000", "FFFFFFFF" },
+    /* EF_DIR size 192 transparent */
+    { 0x2F00, "000000C00000040000002F00000000", NULL },
+    /* EF_AD size 4 transparent */
+    { 0x6FAD, "000000040000040000006FAD000000", "00000003" },
+    /* EF_FPLMN size 30 transparent */
+    { 0x6F7B, "0000001E0000040000006F7B000000",
               "64F00064F02064F04064F07064F080FFFFFFFFFFFFFFFFFFFFFFFFFFFFFF" },
-    /* EF_MSISDN 6F40: get TLV; READ RECORD generated dynamically */
-    { 0x6F40, "621982054221001C0283026F408A01058B036F0605800200388800", NULL },
-    /* EF_MBI 6FC9 */
-    { 0x6FC9, "62198205422100050183026FC98A01058B036F0602800200058800", "0100000000" },
-    /* EF_MWIS 6FCA */
-    { 0x6FCA, "62198205422100050183026FCA8A01058B036F060E800200058800", "0000000000" },
+    /* EF_MSISDN 6F40: linear-fixed, READ RECORD generated dynamically */
+    { 0x6F40, "000000380000040000006F40000300", NULL },
+    /* EF_MBI 6FC9 / EF_MWIS 6FCA: linear fixed */
+    { 0x6FC9, "000000050000040000006FC9000300", "0100000000" },
+    { 0x6FCA, "000000050000040000006FCA000300", "0000000000" },
     /* EF_MBDN 6FC7 */
-    { 0x6FC7, "621982054221001C0283026F408A01058B036F06058002003E8800", NULL },
-    /* EF_SPN/voicemail 6F11 not present in this USIM profile */
-    { 0x6F11, NULL, NULL },
+    { 0x6FC7, "0000003E0000040000006FC7000300", NULL },
     /* EF_FDN 6F3B */
-    { 0x6F3B, "621982054221001C0A83026F3B8A01058B036F0605800201188800", NULL },
+    { 0x6F3B, "000001180000040000006F3B000300", NULL },
 };
 static const struct sim_ef* find_ef(int id){
     size_t i; for(i=0;i<sizeof(SIM_EFS)/sizeof(SIM_EFS[0]);i++)
@@ -101,18 +104,26 @@ static void digits_to_bcd(const char*digits,char*out){
     if(i<n){ out[j++]=digits[i]; out[j++]='F'; }
     out[j]=0;
 }
-/* MSISDN alphabetic BCD: number digits swapped, +F terminator, FF padding,
- * prefixed with length byte 0x07 then TON/NPI 0x91 (international). */
+/* EF_MSISDN is read as an ADN record (AdnRecordLoader.loadFromEF):
+ *   [0..13]  alpha tag, FF = empty
+ *   [14]     number length (digits only)
+ *   [15]     TON/NPI, 0x91 = international
+ *   [16..]   swapped BCD digits, F-padded
+ * Cuttlefish reference: FF*14 + 0791 + 5155214365F7 + FF pad (28 bytes).
+ * Without the 14-byte alpha-tag prefix AdnRecord parse fails ->
+ * "Invalid or missing EF[MSISDN]" -> getLine1Number() returns "----". */
 static void msisdn_record(const char*num,char*out){
-    char bcd[64]; int nb;
-    digits_to_bcd(num,bcd); nb=(int)strlen(bcd);
-    snprintf(out,512,"07%02X%s",0x91,bcd);
-    /* pad with F to 14 bytes (28 hex chars) after the 91 prefix */
-    {
-        size_t have=strlen(out), want=6+28; /* "07"+"91"+28 hex = 32 chars */
-        while(have<want){ out[have++]='F'; }
-        out[want]=0;
-    }
+    char bcd[64]; size_t have,want; int ndigits;
+    /* strip leading '+' */
+    const char *digits = (num[0]=='+') ? num+1 : num;
+    ndigits = (int)strlen(digits);
+    digits_to_bcd(digits,bcd);
+    snprintf(out,512,"%s%02X91%s",
+             "FFFFFFFFFFFFFFFFFFFFFFFFFFFF",  /* 14 bytes empty alpha tag */
+             ndigits & 0xff, bcd);
+    have=strlen(out); want=56;                 /* 28-byte EF_MSISDN record */
+    while(have<want){ out[have++]='F'; }
+    out[want]=0;
 }
 
 /* handle one AT line, write reply to fd. Return 1 if handled */
