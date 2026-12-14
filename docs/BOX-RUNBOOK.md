@@ -110,10 +110,21 @@ F6 真机是 Android 17 / SDK 37，但镜像 framework 是 Android 13 / SDK 33�
   vm3 部署后实测 CRSM 已返回正确 TLV（`AT< +CRSM: 144,0,62178202412183022FE2...`），framework
   解析出 `sw1:0x90 sw2:0x0 Payload: 6217...`。
 
-  **仍未通**：framework 拿到 GET_RESPONSE TLV 后没有继续发 READ BINARY（日志无 `176,12258`），
-  `mImsi/iccid` 仍 null。剩余工作：对齐 AOSP `IccFileHandler` 读 EF 的完整 APDU 交互（GET_RESPONSE
-  之后如何触发 READ、SELECT AID / logical channel / EF 路径是否要应答 `AT+CGLA`/`AT+CGMS`）。
-  这是 vendor 级深度工作，尚未做。WiFi SSID / BT 地址同理：HAL 属性有，但上层未接入。
+  **已打通（提交 42c37aa）**：根因是 `IccFileHandler.handleMessage(EVENT_GET_BINARY_SIZE_DONE)`
+  用**固定字节偏移**解析 GET_RESPONSE（不是 BER-TLV）：`data[6]==TYPE_EF(4)`、
+  `data[13]==structure(0/3)`、`size=data[2]<<8|data[3]`。Cuttlefish 的 BER-TLV 三项全不匹配
+  （data[6]=0x83）→ `IccFileTypeMismatch` → 从不发 READ BINARY。改用**经典 15 字节 TS 51.011
+  EF descriptor**（如 ICCID `0000000A0000040000002FE2000000`）后，framework 立即发出
+  `AT+CRSM=176,12258,0,0,10` 并读到 ICCID BCD；补 EF_IMSI 6F07 后：
+  **`subId=1` 建立**（`mDefaultSubId/mActiveDataSubId=1`）、网络 `IN_SERVICE`、
+  `gsm.sim.operator.alpha=T-Mobile - US`、`getSubscriberId()` 返回非空 15 位串。重启后 subId
+  保持（持久化到 /data）。EF_MSISDN 按 ADN 记录格式返回（14字节 alpha tag + 0791 + swapped BCD）。
+
+  **注意事项**：在 `adb shell`（非特权 uid）下 `getLine1Number()` 返回 `----`、
+  `getDeviceId()` 返回 -4、`getSubscriberId()` 返回 IMEI 串——这是 **Android 13 隐私脱敏**
+  （无 `READ_PRIVILEGED_PHONE_STATE`），与真机行为一致，不是模拟失败。要看到真实值需用系统签名
+  特权 app：`ops/f6/idprobe/` 提供了最小 TelephonyManager 探针源码（本机无 JDK 未构建）。
+  WiFi SSID / BT 地址上层同理：HAL 属性有，但上层未接入，尚未做。
 
 ### 0.3 container_api 兼容面（18182）
 
