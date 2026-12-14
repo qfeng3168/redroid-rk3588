@@ -17,6 +17,7 @@ on:
     paths:
       - ".github/workflows/build-image-redroid.yml"
       - "instances/redroid-a13/Dockerfile"
+      - "instances/redroid-a13/.dockerignore"
   workflow_run:
     workflows: ["build-l4-sensors", "build-l4-gnss", "build-l4-camera", "build-l4-modem"]
     types: [completed]
