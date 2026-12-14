@@ -39,7 +39,7 @@ legacy 手工实例 `redroid`(5555) / `redroid2`(5556) 不在 `mgr.sh` 管辖内
 
 ```
 vm2     adb 5557  stopped  1920x1080   data.img 25GB（11-05 建，有真实数据）
-vm3     adb 5558  running  1440x3088@420dpi  SM-N9860  ← N20U 形态
+vm3     adb 5558  running  968x2376@420dpi   SM-F956B  ← F6 形态（外屏）
 redroid adb 5555  running  1280x800@160dpi（wm size override，物理 1920x1080）← 生产，TV 形态
 redroid2 adb 5556 stopped  1920x1080
 ```
@@ -76,6 +76,32 @@ wm size               1440x3088   density 420
 **注意**：`ro.build.type` 仍是 `userdebug`、签名仍是 `test-keys`，与指纹里的
 `user/release-keys` 不一致。这是刻意保留的（要 `adb root` 做控制面），代价是
 Play Integrity 过不了——需要过完整性检测时再单独处理。
+
+### 0.2.2 设备身份补丁（F6 / SM-F956B）
+
+`ops/f6/apply-profile.sh <instance> [sim|esim]` 把一个实例改造成 Galaxy Z Fold6，
+值取自 `ops/f6/baseline.json`（真机 USB adb 采集）。结构与 N20U 相同：boot args 定外屏
+`968x2376@420dpi`、build.prop bind mount 覆盖身份、persist.l4.* persona、自编 AT modem
+补 `+CNUM/+CCID/+CRSM` 并支持 eSIM profile 切换。实测 vm3：`SM-F956B / q6q / pineapple`，
+eSIM Google Fi 画像（310240 / +1210），WiFi `qfeng`、BT `Willow 的 Z Fold6`。
+
+**🚨 不要覆盖 `ro.build.version.sdk` / `ro.build.version.release`**（2026-12-14 事故）：
+F6 真机是 Android 17 / SDK 37，但镜像 framework 是 Android 13 / SDK 33。早期脚本把这两个
+属性也写成 17/37，结果 framework 按 SDK37 加载 A17 兼容分支，system_server 进入 crash loop
+（PID 每几十秒变、服务数从 233 掉到 50 多、telephony/wifi/bt 全部失效、adb offline）。
+修复：只保留 `ro.build.fingerprint` 里的 `17` 做**展示层**伪装，`version.{sdk,release}` 留镜像
+原值 33/13。重建后验证判据：`pidof system_server` 连续 3 次不变 && `service list | wc -l` ≈ 233
+&& `pidof com.android.phone` 非空 && `adb devices` 为 `device`（非 offline）。
+
+**当前分层状态（重要，别误判为已完成）**：
+- ✅ **HAL / 控制面**：AT modem 生效——`gsm.sim.operator.numeric=310240`、`gsm.operator.alpha=T-Mobile`、
+  SIM `LOADED`；`container_api/get_android_detail` 上报完整 IMEI/号码/ICCID/WiFi/BT。
+- ❌ **framework 上层 App**：所有身份接口仍读不到——`getDeviceId`=-4、`getLine1Number`=null、
+  `getSubscriberId`=null、`getSimSerialNumber`=null；`content://telephony/siminfo` 为空。
+  根因：镜像缺 **IRadioConfig HAL**（只有 `android.hardware.radio@1.1.xml`，无 RadioConfig），
+  SubscriptionController 建不了订阅，`subId=-1`（日志 `mSubId = -1`）。
+  要打通上层必须给镜像加 RadioConfig HAL + 让 RIL 上报完整 SIM records，属于 vendor 层改动，
+  尚未做。WiFi SSID / BT 地址同理：HAL 属性有，但上层 WifiManager/BluetoothAdapter 未接入。
 
 ### 0.3 container_api 兼容面（18182）
 
