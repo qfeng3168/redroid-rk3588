@@ -1,0 +1,44 @@
+{
+  "collected_at": "2026-12-14T00:36:24Z",
+  "collected_from": "forge-mac-mini",
+  "device": {
+    "serial": "R5CR312CRHL",
+    "model": "SM-N9860",
+    "brand": "samsung",
+    "device_codename": "c2q",
+    "soc": "SM8250",
+    "board": "kona",
+    "abi": "arm64-v8a"
+  },
+  "os": {
+    "release": "13",
+    "sdk": 33,
+    "build_id": "TP1A.220624.014",
+    "fingerprint": "samsung/c2qzcx/c2q:13/TP1A.220624.014/N9860ZCSDHYD1:user/release-keys",
+    "security_patch": "2025-03-01"
+  },
+  "hardware": {
+    "cpu_online": "0-7",
+    "cpu_freq_max_khz": 1804800,
+    "mem_total_kb": 10854448,
+    "storage_data": { "total_kb": 238731228, "used_kb": 22222052 },
+    "display": {
+      "physical": "1440x3088",
+      "override": "1080x2316",
+      "density_dpi": 420
+    },
+    "sensors": 21
+  },
+  "runtime": {
+    "uptime_s": 1170541,
+    "packages": 430,
+    "battery": {
+      "level_pct": 85,
+      "voltage_mv": 4055,
+      "temperature_c": 28.2,
+      "status": 4
+    },
+    "wlan_ip": "192.168.1.11/24",
+    "thermal_c": [31.5,34.2,32.3,32.7,33.1,33.1,32.3,31.5]
+  }
+}

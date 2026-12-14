@@ -6,3 +6,6 @@ upstream/
 
 # RK3588 直通件载荷：由 scripts/pack-hwc.sh 从盒上收集生成，二进制不入库
 instances/redroid-a13/hwc/
+
+# n20 运维模拟数据的生成物（用 ops/n20/gen_mock.py 重跑即可）
+ops/n20/mock/
