@@ -1,0 +1,8 @@
+[Unit]
+Description=F6-profile redroid virtual battery injector
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/bat-inject.sh vm3
+TimeoutStartSec=120

@@ -154,6 +154,23 @@ F6 真机是 Android 17 / SDK 37，但镜像 framework 是 Android 13 / SDK 33�
     bt_name=Willow 的 Z Fold6`），即"控制面/属性层模拟"，与 VMOS Edge 的产品形态一致。
     上层 framework 真接入受 redroid 内核/zygote 限制，属既定边界。
 
+  **虚拟电池（已修复，2026-12-14）**：redroid 无 `power_supply` 节点，`dumpsys battery`
+  默认全 0（`present=false/level=0`），App 读到空电池。修法与坑：
+  - `dumpsys battery set` 可设 `present/level/status/temp/counter/ac/usb/wireless`
+    （**不支持** health/voltage/technology——`voltage=0/technology=空` 是硬限制，
+    因无 sysfs 节点；对绝大多数 App 无影响）。
+  - **坑**：在 guest 侧 magisk `service.d` 脚本里执行这些 set 会让容器退出（exit 130）；
+    `dumpsys battery reset` 同样致命。假 `power_supply` sysfs bind mount 也不行——
+    example health HAL 靠内核 uevent 发现设备，bind mount 的普通文件不触发 uevent。
+    `IBatteryPropertiesRegistrar` 只有 get/scheduleUpdate，无注入接口。
+  - **正解**：宿主侧 `docker exec` 逐项 set、每项间隔 3 秒（快速连发会让容器退出）。
+    脚本 `ops/f6/battery/bat-inject.sh`，幂等（level==78 且 present==true 就跳过），
+    由宿主 systemd `bat-inject.timer` 每 120 秒触发，实例重启后自动恢复。
+    盒上已部署 `/usr/local/bin/bat-inject.sh` + `bat-inject.service/.timer`（active）。
+  - 实测：vm3 `present=true/level=78/status=3(放电)/temp=253(25.3°C)/counter=3200000(3200mAh)`，
+    重启后 timer 自动恢复；`get_android_detail` 上报 `battery{level,present,status,temp,counter}`
+    与 `battery_pct=78.0`。
+
 ### 0.3 container_api 兼容面（18182）
 
 给 vmos-edge-desktop 用，端点与已退役的 cvd-bridge 完全一致，客户端无需改动。

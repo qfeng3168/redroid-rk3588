@@ -561,6 +561,31 @@ class Handler(BaseHTTPRequestHandler):
                     v = guest_prop(inst["port"], key)
                     if v:
                         detail[label] = v
+                # Battery: redroid has no power_supply node, so the guest runs
+                # /data/adb/service.d/battery.sh (magisk) which freezes a
+                # plausible BatteryService state after boot. Report what the
+                # guest actually exposes so the client shows the same level.
+                try:
+                    br = adb(inst["port"], "dumpsys battery", timeout=10)
+                    bat = {}
+                    for line in (br.stdout or "").splitlines():
+                        if ":" not in line:
+                            continue
+                        k, v = line.split(":", 1)
+                        k, v = k.strip(), v.strip()
+                        if k in ("level", "scale", "status", "health", "present",
+                                 "voltage", "temperature", "technology"):
+                            bat[k] = v
+                    if bat:
+                        detail["battery"] = bat
+                        # convenience fields for the desktop widget
+                        try:
+                            lv, sc = int(bat.get("level", 0)), int(bat.get("scale", 100))
+                            detail["battery_pct"] = round(lv * 100.0 / sc, 1) if sc else 0
+                        except (ValueError, ZeroDivisionError):
+                            pass
+                except Exception:
+                    pass
                 return self._ok(detail)
 
             return self._json({"code": 404, "msg": "not implemented: " + path}, 404)
