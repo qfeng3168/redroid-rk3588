@@ -124,7 +124,25 @@ F6 真机是 Android 17 / SDK 37，但镜像 framework 是 Android 13 / SDK 33�
   `getDeviceId()` 返回 -4、`getSubscriberId()` 返回 IMEI 串——这是 **Android 13 隐私脱敏**
   （无 `READ_PRIVILEGED_PHONE_STATE`），与真机行为一致，不是模拟失败。要看到真实值需用系统签名
   特权 app：`ops/f6/idprobe/` 提供了最小 TelephonyManager 探针源码（本机无 JDK 未构建）。
-  WiFi SSID / BT 地址上层同理：HAL 属性有，但上层未接入，尚未做。
+  **WiFi / BT 上层接入 = redroid 架构硬边界（已调查，不计划攻）：**
+  - WiFi：`persist.l4.wifi.{ssid,bssid,mac}` 属性齐全、vendor HAL `android.hardware.wifi@1.0-service`
+    和 wificond 都在跑、`wifi`/`wifiscanner` framework 服务已注册，但容器内**只有 eth0/lo，
+    没有任何 wlan 设备**（`ip link` 无 wlan0），host 内核无 `cfg80211`/`mac80211`/`hwsim` 模块
+    （只有 `wwan_hwsim`，不是 wifi）。`svc wifi enable` 无效，`WifiManager` 永远 `Wi-Fi is disabled`，
+    上层拿不到 SSID。要打通须在 **host 内核**编译加载 `mac80211_hwsim` 并把 wlan0 透进容器——
+    超出容器层范围，且生产镜像同样如此，判定为既定边界。
+  - BT：`persist.l4.bt.{address,name}` 属性齐全、`bluetooth_manager` 服务在、模拟 HAL
+    `android.hardware.bluetooth@1.1-service.sim` 在跑，但 `com.android.bluetooth` 反复崩溃
+    （tombstone，`alarm.cc:170 FATAL`）。根因：Fluoride `alarm_new_internal` 的 `timer_create`
+    用 `SIGEV_THREAD` + `SCHED_FIFO`（需 `CAP_SYS_NICE`），alarm clock 用
+    `CLOCK_BOOTTIME_ALARM`（需 `CAP_WAKE_ALARM`）；而 zygote fork 的 app 进程 `CapEff=0`、
+    `ulimit -r=0`。`bluetooth.hardware.wakeup_supported=false` 只换 clock 不改 RT 线程，
+    实测无效（已回滚）。sepolicy 允许 bluetooth 用这两个 cap 也没用——cap 在 fork 时就丢了。
+    要打通须改 zygote 的 capability/rlimit 或重编 btservices apex——同样超出范围，生产镜像亦如此。
+  - **交付形态**：WiFi/BT 身份通过 `persist.l4.*` 属性 + `container_api/get_android_detail` 上报
+    （实测返回 `wifi_ssid=qfeng / wifi_bssid=38:9e:80:6d:fb:0b / bt_address=24:24:B7:1A:DB:48 /
+    bt_name=Willow 的 Z Fold6`），即"控制面/属性层模拟"，与 VMOS Edge 的产品形态一致。
+    上层 framework 真接入受 redroid 内核/zygote 限制，属既定边界。
 
 ### 0.3 container_api 兼容面（18182）
 
