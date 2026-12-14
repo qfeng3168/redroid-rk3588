@@ -1,2 +1,0 @@
-# CI 构建不需要 RK3588 直通件（那层在 Dockerfile.box 里，盒上构建）
-hwc/

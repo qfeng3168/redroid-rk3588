@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # redroid A13 + L4 + RK3588 硬件直通层 —— 盒上构建用（CI 不跑这个文件）。
 #
 # 与 Dockerfile 的分工：

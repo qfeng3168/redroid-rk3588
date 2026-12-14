@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # redroid A13 + L4 虚拟外设 —— 官方形态：HAL 编进镜像的 /vendor，不做运行时 bind mount。
 #
 # 为什么改（2026-12-14 决策）：
