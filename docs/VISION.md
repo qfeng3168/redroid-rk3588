@@ -73,6 +73,33 @@ VMOS Edge 的护城河是产品化程度，不是虚拟化技术；本项目反�
 **SELinux 实测结论：`getenforce` = `Disabled`**，所以写进镜像层不存在上下文标签问题。
 若将来切 enforcing，必须同步 `file_contexts` 与 sepolicy —— 这是本决策唯一的未结项。
 
+## 2.6 数据持久化（2026-12-14）
+
+两条轨的 `/data` 都**不是容器/虚拟机的临时层**，而是独立镜像文件，换镜像、重启、升级都不丢。
+
+| 轨 | guest 内 | 持久化机制 | 落盘位置 |
+|---|---|---|---|
+| A13 redroid | `/data` | ext4 环回镜像，由 `redroid-data.service` 在 docker 之前挂载 | `/vol1/redroid/data.img`（24G 稀疏，`chattr +C`） |
+| A17 Cuttlefish | `/data`（F2FS，卷标 `data`） | cvd `-data_image=` 指向每实例独立的 `userdata.img`，`-blank_data_image_mb` 控制首次大小 | `/vol2/cuttlefish/instances/<name>/data/userdata.img` |
+
+**A13 为什么用环回镜像而不是直接挂目录**：`/vol1` 的 btrfs 带 fnOS trimacl，会把容器创建的文件
+强制写成 0701，导致 zygote(uid 1000) 读不了 `/data/resource-cache/*.idmap`，引导死循环。
+环回镜像里是 ext4，权限由 ext4 自己管，绕开这个坑。
+
+**A17 的实例隔离**：`scripts/cvd-instance.sh` 给每个实例建独立 `data/` 目录并传 `-data_image`，
+所以两个实例的数据互不可见；`list` 会显示每个实例数据盘的实际占用。
+
+**快照与回滚**（A17 轨，`cvd-instance.sh`）：
+
+```
+snapshot <name> [标签]     停机后 cp --reflink=auto 整盘快照（同 FS 上写时复制，几乎不占盘）
+snapshots <name>           列出快照
+restore <name> <标签>      从快照恢复数据盘
+rm <name> --keep-data      删实例但保留数据盘（挪到 instances/.orphan-data-<name>-<时间戳>）
+```
+
+快照前必须停机：运行中抓到的镜像可能写到一半，恢复回去就是坏的。
+
 ## 3. 里程碑（相对 DESIGN.md 的 M0-M5 追加）
 
 | 里程碑 | 判据 | 状态 |
