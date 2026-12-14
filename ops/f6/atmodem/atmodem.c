@@ -50,6 +50,71 @@ static void swap_nibbles(const char*in,char*out){
 }
 static void trim(char*s){ size_t n=strlen(s); while(n&&(s[n-1]=='\r'||s[n-1]=='\n')) s[--n]=0; }
 
+/* ---- SIM file system emulation -------------------------------------------
+ * reference-ril turns RIL_REQUEST_SIM_IO into AT+CRSM=<cmd>,<fileid>,p1,p2,p3
+ * where cmd 192 (0xC0) = GET RESPONSE (read EF meta TLV), 176 (0xB0) =
+ * READ BINARY, 178 (0xB2) = READ RECORD. The AOSP reference-ril does not
+ * parse a real SIM; we must answer with the same APDU TLVs a SIM would.
+ * TLVs below are taken from Cuttlefish's iccprofile_for_sim0.xml (AOSP),
+ * which is known-good against the same IccFileHandler/SIMRecords code.
+ * Without GET RESPONSE data the UiccProfile goes READY but IccRecords stays
+ * empty -> SubscriptionInfoUpdater never creates a subscription -> subId=-1
+ * -> getDeviceId()/getLine1Number()/getSubscriberId() all fail.
+ */
+struct sim_ef { int id; const char *get_resp; const char *read_bin; };
+/* get_resp: payload after "144,0," (empty string => +CRSM: 144,0).
+ * read_bin: payload for READ BINARY p1=0; NULL => use 106,130 (not found). */
+static const struct sim_ef SIM_EFS[] = {
+    /* EF_ICCID: get TLV fixed; READ value generated dynamically (see below) */
+    { 0x2FE2, "62178202412183022FE28A01058B032F06038002000A880110", NULL },
+    /* EF_PL (language) */
+    { 0x2F05, "62178202412183022F058A01058B032F060280020004880128", "FFFFFFFF" },
+    /* EF_DIR */
+    { 0x2F00, "621A8205422100300483022F008A01058B032F0601800200C08801F0", NULL },
+    /* EF_AD (administrative data) */
+    { 0x6FAD, "62178202412183026FAD8A01058B036F060180020004880118", "00000003" },
+    /* EF_FPLMN (forbidden PLMNs) */
+    { 0x6F7B, "621C8202412183026F7BA5038001718A01058B036F06038002001E880168",
+              "64F00064F02064F04064F07064F080FFFFFFFFFFFFFFFFFFFFFFFFFFFFFF" },
+    /* EF_MSISDN 6F40: get TLV; READ RECORD generated dynamically */
+    { 0x6F40, "621982054221001C0283026F408A01058B036F0605800200388800", NULL },
+    /* EF_MBI 6FC9 */
+    { 0x6FC9, "62198205422100050183026FC98A01058B036F0602800200058800", "0100000000" },
+    /* EF_MWIS 6FCA */
+    { 0x6FCA, "62198205422100050183026FCA8A01058B036F060E800200058800", "0000000000" },
+    /* EF_MBDN 6FC7 */
+    { 0x6FC7, "621982054221001C0283026F408A01058B036F06058002003E8800", NULL },
+    /* EF_SPN/voicemail 6F11 not present in this USIM profile */
+    { 0x6F11, NULL, NULL },
+    /* EF_FDN 6F3B */
+    { 0x6F3B, "621982054221001C0A83026F3B8A01058B036F0605800201188800", NULL },
+};
+static const struct sim_ef* find_ef(int id){
+    size_t i; for(i=0;i<sizeof(SIM_EFS)/sizeof(SIM_EFS[0]);i++)
+        if(SIM_EFS[i].id==id) return &SIM_EFS[i];
+    return NULL;
+}
+/* digits -> swapped BCD hex: "890124027..." -> "09214020..."; pad odd with F */
+static void digits_to_bcd(const char*digits,char*out){
+    size_t n=strlen(digits),i,j=0;
+    for(i=0;i+1<n;i+=2){ out[j++]=digits[i+1]; out[j++]=digits[i]; }
+    if(i<n){ out[j++]=digits[i]; out[j++]='F'; }
+    out[j]=0;
+}
+/* MSISDN alphabetic BCD: number digits swapped, +F terminator, FF padding,
+ * prefixed with length byte 0x07 then TON/NPI 0x91 (international). */
+static void msisdn_record(const char*num,char*out){
+    char bcd[64]; int nb;
+    digits_to_bcd(num,bcd); nb=(int)strlen(bcd);
+    snprintf(out,512,"07%02X%s",0x91,bcd);
+    /* pad with F to 14 bytes (28 hex chars) after the 91 prefix */
+    {
+        size_t have=strlen(out), want=6+28; /* "07"+"91"+28 hex = 32 chars */
+        while(have<want){ out[have++]='F'; }
+        out[want]=0;
+    }
+}
+
 /* handle one AT line, write reply to fd. Return 1 if handled */
 static void at_line(int fd,char*line){
     trim(line);
@@ -89,16 +154,35 @@ static void at_line(int fd,char*line){
     } else if(strstr(up,"+CFUN?")){
         snprintf(out,sizeof out,"\r\n+CFUN: 1\r\n\r\nOK\r\n");
     } else if(strstr(up,"+CRSM")){
-        /* CRSM=176,12258,... -> EF_ICCID (fileid 12258=0x2FE2).
-         * reference-ril reads ICCID via command 176 (READ BINARY). */
-        if(strstr(up,"176,12258")||strstr(up,"176,28418")){
-            char sw[64]; swap_nibbles(P_ICCID,sw);
-            snprintf(out,sizeof out,"\r\n+CRSM: 144,0,\"%s\"\r\n\r\nOK\r\n",sw);
-        } else if(strstr(up,"192,28418")||strstr(up,"176,28419")){
-            snprintf(out,sizeof out,"\r\n+CRSM: 144,0,\"%s\"\r\n\r\nOK\r\n",P_ICCID);
-        } else {
+        /* Parse AT+CRSM=<cmd>,<fileid>,p1,p2,p3[,data] */
+        int cmd=-1, fid=-1;
+        const char *p=strstr(up,"+CRSM");
+        if(p){ p+=5; if(*p=='=') p++;
+               if(sscanf(p,"%d,%d",&cmd,&fid)!=2){ cmd=-1; fid=-1; } }
+        const struct sim_ef *ef=find_ef(fid);
+        if(cmd==192){ /* GET RESPONSE: return EF meta TLV */
+            if(ef && ef->get_resp && ef->get_resp[0])
+                snprintf(out,sizeof out,"\r\n+CRSM: 144,0,%s\r\n\r\nOK\r\n",ef->get_resp);
+            else
+                snprintf(out,sizeof out,"\r\n+CRSM: 106,130\r\n\r\nOK\r\n");
+        } else if(cmd==176 || cmd==178){ /* READ BINARY / READ RECORD */
+            if(fid==0x2FE2){ /* EF_ICCID body: swapped BCD */
+                char bcd[64]; digits_to_bcd(P_ICCID,bcd);
+                snprintf(out,sizeof out,"\r\n+CRSM: 144,0,\"%s\"\r\n\r\nOK\r\n",bcd);
+            } else if(fid==0x6F40){ /* EF_MSISDN record */
+                char rec[512]; msisdn_record(P_MSISDN,rec);
+                snprintf(out,sizeof out,"\r\n+CRSM: 144,0,\"%s\"\r\n\r\nOK\r\n",rec);
+            } else if(ef && ef->read_bin && ef->read_bin[0]){
+                snprintf(out,sizeof out,"\r\n+CRSM: 144,0,\"%s\"\r\n\r\nOK\r\n",ef->read_bin);
+            } else {
+                snprintf(out,sizeof out,"\r\n+CRSM: 106,130\r\n\r\nOK\r\n");
+            }
+        } else { /* UPDATE_BINARY / STATUS / unknown: generic success */
             snprintf(out,sizeof out,"\r\n+CRSM: 144,0\r\n\r\nOK\r\n");
         }
+    } else if(strstr(up,"+CICCID")){
+        char bcd[64]; digits_to_bcd(P_ICCID,bcd);
+        snprintf(out,sizeof out,"\r\n+CICCID: %s\r\n\r\nOK\r\n",bcd);
     } else if(strstr(up,"+CGMI")){
         snprintf(out,sizeof out,"\r\nredroid\r\n\r\nOK\r\n");
     } else if(strstr(up,"+CGMM")){
