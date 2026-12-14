@@ -145,6 +145,10 @@ F6 真机是 Android 17 / SDK 37，但镜像 framework 是 Android 13 / SDK 33�
     连宿主 root 都无法设 SCHED_FIFO，容器层无解。sepolicy 允许 bluetooth 用 cap 也没用——cap 在 fork
     时就丢了。要打通须改 host 内核 RT 配置（给 RT 组配 runtime 或重编内核关 RT_GROUP_SCHED）
     或重编 btservices apex——属运维/内核层决策，超出容器范围，生产镜像亦如此。
+    32 位规避也不可行：bionic 的 `return errno` 只在 `#if defined(__LP64__)`（64 位）下生效，
+    理论上 32 位进程遇 sched 失败只 warning 不返回；但 apex 里 `libbluetooth_jni.so`
+    **只有 64 位 arm64 版**（`find` 全系统仅两处，均 64-bit ELF），32 位 zygote 进程加载不了，
+    栈无法在 32 位运行。至此容器层三条路（wakeup clock / rtprio rlimit / 32-bit）全部封死。
   - **交付形态**：WiFi/BT 身份通过 `persist.l4.*` 属性 + `container_api/get_android_detail` 上报
     （实测返回 `wifi_ssid=qfeng / wifi_bssid=38:9e:80:6d:fb:0b / bt_address=24:24:B7:1A:DB:48 /
     bt_name=Willow 的 Z Fold6`），即"控制面/属性层模拟"，与 VMOS Edge 的产品形态一致。
